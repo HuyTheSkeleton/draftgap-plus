@@ -39,13 +39,14 @@ import { AnalyzeHoverToggle } from "./components/draft/AnalyzeHoverToggle";
 import { useMedia } from "./hooks/useMedia";
 import { buttonVariants } from "./components/common/Button";
 import { cn } from "./utils/style";
+import { formatPatch } from "./utils/strings";
 import { LanguageDropdownMenu } from "./components/LanguageMenu";
 import { useTraining } from "./contexts/TrainingContext";
 
 const App: Component = () => {
     const { config } = useUser();
     const { currentDraftView, setCurrentDraftView } = useDraftView();
-    const { dataset, isLoaded } = useDataset();
+    const { dataset, isLoaded, hasError, retry } = useDataset();
     const { analysisPick, setAnalysisPick, showAnalysisPick } =
         useDraftAnalysis();
     const { startLolClientIntegration, stopLolClientIntegration } =
@@ -92,14 +93,15 @@ const App: Component = () => {
                 }}
             >
                 <Switch>
-                    <Match
-                        when={
-                            dataset.state === "ready" && dataset() === undefined
-                        }
-                    >
-                        <div class="flex justify-center items-center h-full text-2xl text-red-500">
-                            An unexpected error occurred. Please try again
-                            later.
+                    <Match when={hasError()}>
+                        <div class="flex flex-col gap-3 justify-center items-center h-full">
+                            <p role="alert">
+                                Could not load draft data. Check your
+                                connection.
+                            </p>
+                            <button class={buttonVariants()} onClick={retry}>
+                                Retry
+                            </button>
                         </div>
                     </Match>
                     <Match when={!isLoaded()}>
@@ -119,7 +121,7 @@ const App: Component = () => {
                                 team={analysisPick()!.team}
                                 openChampionDraftAnalysisModal={(
                                     team: Team,
-                                    championKey: string
+                                    championKey: string,
                                 ) => setAnalysisPick({ team, championKey })}
                             />
                         </Dialog>
@@ -135,14 +137,14 @@ const App: Component = () => {
                                             label: "Draft Analysis",
                                             value: "analysis",
                                         },
-                                            ...(config.enableBetaFeatures
-                                                ? ([
-                                                      {
-                                                          label: "Builds",
-                                                          value: "builds",
-                                                      },
-                                                  ] as const)
-                                                : []),
+                                        ...(config.enableBetaFeatures
+                                            ? ([
+                                                  {
+                                                      label: "Builds",
+                                                      value: "builds",
+                                                  },
+                                              ] as const)
+                                            : []),
                                     ] as const
                                 }
                                 selected={currentDraftView().type}
@@ -155,7 +157,7 @@ const App: Component = () => {
                                               }
                                             : {
                                                   type,
-                                              }
+                                              },
                                     )
                                 }
                                 class="xl:px-8"
@@ -168,7 +170,9 @@ const App: Component = () => {
                                     <div class="flex items-center gap-2">
                                         <button
                                             onClick={continueTrainingRound}
-                                            disabled={!trainingFeedbackPending()}
+                                            disabled={
+                                                !trainingFeedbackPending()
+                                            }
                                             class="px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white text-sm font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
                                         >
                                             Continue
@@ -249,11 +253,14 @@ const App: Component = () => {
             </Dialog>
             <header class="bg-primary px-1 py-0 border-b-2 border-neutral-700 flex justify-between">
                 <h1 class="text-4xl sm:text-5xl mr-2 ml-1 mt-1 mb-[0.4rem] font-semibold tracking-wide">
-                    DRAFTGAP+ <span class="text-lg text-neutral-500 font-normal">v4.3.0</span>
+                    DRAFTGAP+{" "}
+                    <span class="text-lg text-neutral-500 font-normal">
+                        v4.5.0
+                    </span>
                 </h1>
                 <div class="flex items-center gap-4">
                     <div class="text-xs text-neutral-400 hidden md:flex flex-col text-right uppercase">
-                        <span>Patch {dataset()?.version ?? ""}</span>
+                        <span>Patch {formatPatch(dataset()?.version)}</span>
                         <span>Last updated {timeAgo()}</span>
                     </div>
                     <Dialog
@@ -286,7 +293,7 @@ const App: Component = () => {
                                     "px-1 py-2",
                                     isTrainingMode()
                                         ? "opacity-40 cursor-not-allowed"
-                                        : ""
+                                        : "",
                                 )}
                             >
                                 <Icon path={cog_6Tooth} class="w-7" />
@@ -303,6 +310,7 @@ const App: Component = () => {
                     </div>
                 </div>
             </header>
+
             {/* Desktop main */}
             <main
                 class="h-full lg:grid overflow-hidden hidden"
@@ -341,12 +349,10 @@ const App: Component = () => {
                             <Badge
                                 as="button"
                                 onClick={() =>
-                                    setCurrentDraftView(
-                                        {
-                                            type: "draft",
-                                            subType: view,
-                                        }
-                                    )
+                                    setCurrentDraftView({
+                                        type: "draft",
+                                        subType: view,
+                                    })
                                 }
                                 theme={
                                     mobileTab() === view

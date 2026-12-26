@@ -29,7 +29,7 @@ import { championName } from "../../utils/i18n";
 export function PickOptions(props: { team: Team; index: number }) {
     const { config } = useUser();
     const { dataset } = useDataset();
-    const { pickChampion, allyTeam, opponentTeam } = useDraft();
+    const { pickChampion, togglePickRole, allyTeam, opponentTeam } = useDraft();
 
     const { allyTeamComp, opponentTeamComp, setAnalysisPick, analyzeHovers } =
         useDraftAnalysis();
@@ -52,7 +52,10 @@ export function PickOptions(props: { team: Team; index: number }) {
     };
 
     return (
-        <div class="absolute right-0 top-0">
+        <div
+            class="absolute right-0 top-0"
+            onClick={(event) => event.stopPropagation()}
+        >
             <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                     <As
@@ -79,7 +82,7 @@ export function PickOptions(props: { team: Team; index: number }) {
                                     props.team,
                                     props.index,
                                     undefined,
-                                    undefined
+                                    undefined,
                                 )
                             }
                         >
@@ -135,15 +138,14 @@ export function PickOptions(props: { team: Team; index: number }) {
                                             }),
                                             "px-1.5 relative"
                                         )}
-                                        onClick={() =>
-                                            pickChampion(
+                                        onClick={(event) => {
+                                            event.stopPropagation();
+                                            togglePickRole(
                                                 props.team,
                                                 props.index,
-                                                teamPicks()[props.index]
-                                                    .championKey,
                                                 role
-                                            )
-                                        }
+                                            );
+                                        }}
                                     >
                                         <RoleIcon
                                             role={role}

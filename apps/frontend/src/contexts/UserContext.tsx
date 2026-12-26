@@ -13,6 +13,7 @@ type FavouritePick = `${string}:${Role}`;
 
 const DEFAULT_CONFIG: DraftGapConfig = {
     // DRAFT CONFIG
+    analyzeHovers: false,
     ignoreChampionWinrates: false,
     riskLevel: "medium",
     minGames: 7500,

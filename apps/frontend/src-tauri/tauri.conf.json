@@ -8,7 +8,7 @@
     },
     "package": {
         "productName": "DraftGapPlus",
-        "version": "4.2.0"
+        "version": "4.5.0"
     },
     "tauri": {
         "allowlist": {
@@ -56,8 +56,8 @@
         },
         "security": {
             "csp": null
-        }
-        ,"windows": [
+        },
+        "windows": [
             {
                 "fullscreen": false,
                 "height": 850,

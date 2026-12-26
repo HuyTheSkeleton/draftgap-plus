@@ -4,6 +4,7 @@ import {
     createEffect,
     createMemo,
     createSignal,
+    on,
     useContext,
 } from "solid-js";
 import { useDraft } from "./DraftContext";
@@ -19,12 +20,15 @@ import { useDataset } from "./DatasetContext";
 import { useDraftFilters } from "./DraftFiltersContext";
 
 export function createDraftAnalysisContext() {
-    const { config } = useUser();
+    const { config, setConfig } = useUser();
     const { allyTeam, opponentTeam, selection } = useDraft();
     const { roleFilter, setRoleFilter } = useDraftFilters();
     const { isLoaded, dataset, dataset30Days } = useDataset();
 
-    const [analyzeHovers, setAnalyzeHovers] = createSignal(false);
+    const analyzeHovers = () => config.analyzeHovers;
+    const setAnalyzeHovers = (
+        value: boolean | ((previous: boolean) => boolean),
+    ) => setConfig("analyzeHovers", value);
 
     function getTeamCompsForTeam(team: Team) {
         if (!isLoaded()) return [];
@@ -33,7 +37,8 @@ export function createDraftAnalysisContext() {
 
         const championData = picks
             .filter(
-                (pick) => pick.championKey || (pick.hoverKey && analyzeHovers())
+                (pick) =>
+                    pick.championKey || (pick.hoverKey && analyzeHovers()),
             )
             .map((pick) => ({
                 ...dataset()!.championData[pick.championKey || pick.hoverKey!],
@@ -143,14 +148,28 @@ export function createDraftAnalysisContext() {
         return new Set(teamComp.keys());
     };
 
-    createEffect(() => {
-        if (!selection.team) return;
-
-        const filledRoles = getFilledRoles(selection.team!);
-        if (roleFilter() !== undefined && filledRoles.has(roleFilter())) {
-            setRoleFilter(undefined);
-        }
-    });
+    // Recheck the filter when the roster changes, not when a role is toggled.
+    const selectedRoster = () => {
+        if (!selection.team || !isLoaded()) return;
+        const picks = selection.team === "ally" ? allyTeam : opponentTeam;
+        return picks.map(
+            (pick) =>
+                pick.championKey ??
+                (analyzeHovers() ? pick.hoverKey : undefined),
+        );
+    };
+    createEffect(
+        on([selectedRoster, roleFilter, dataset], () => {
+            const role = roleFilter();
+            if (
+                selection.team &&
+                role !== undefined &&
+                getFilledRoles(selection.team).has(role)
+            ) {
+                setRoleFilter(undefined);
+            }
+        }),
+    );
 
     const [analysisPick, _setAnalysisPick] = createSignal<{
         team: Team;

@@ -21,8 +21,14 @@ type Props = {
 
 export function Pick(props: Props) {
     const { config } = useUser();
-    const { allyTeam, opponentTeam, selection, select, pickChampion } =
-        useDraft();
+    const {
+        allyTeam,
+        opponentTeam,
+        selection,
+        select,
+        pickChampion,
+        togglePickRole,
+    } = useDraft();
 
     const team = () => (props.team === "ally" ? allyTeam : opponentTeam);
 
@@ -62,10 +68,6 @@ export function Pick(props: Props) {
 
         return undefined;
     };
-
-    function setRole(role: Role | undefined) {
-        pickChampion(props.team, props.index, pick().championKey, role);
-    }
 
     const keyDownListener = (e: KeyboardEvent) => {
         if (e.ctrlKey || e.altKey || e.metaKey) {
@@ -169,12 +171,13 @@ export function Pick(props: Props) {
                             {([role, probability]) => (
                                 <div
                                     class="flex flex-col items-center relative group mx-[0.4rem]"
-                                    onClick={() => {
+                                    onClick={(event) => {
+                                        event.stopPropagation();
                                         setPopoverVisible(false);
-                                        setRole(
-                                            pick().role === undefined
-                                                ? role
-                                                : undefined
+                                        togglePickRole(
+                                            props.team,
+                                            props.index,
+                                            role,
                                         );
                                     }}
                                     // @ts-ignore

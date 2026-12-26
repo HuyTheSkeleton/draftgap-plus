@@ -84,6 +84,19 @@ export function createDraftContext() {
         }
     }
 
+    function togglePickRole(team: Team, index: number, role: Role) {
+        const pick = (team === "ally" ? allyTeam : opponentTeam)[index];
+        const setTeam = team === "ally" ? setAllyTeam : setOpponentTeam;
+        const nextRole = pick.role === role ? undefined : role;
+
+        batch(() => {
+            if (nextRole !== undefined && (pick.championKey || pick.hoverKey)) {
+                fixRoleClashes(team, nextRole, index);
+            }
+            setTeam(index, "role", nextRole);
+        });
+    }
+
     function pickChampion(
         team: "ally" | "opponent",
         index: number,
@@ -171,7 +184,7 @@ export function createDraftContext() {
         team: "ally" | "opponent",
         index: number,
         championKey: string | undefined,
-        role: Role | undefined
+        role: Role | undefined,
     ) {
         batch(() => {
             if (
@@ -269,6 +282,7 @@ export function createDraftContext() {
         ownedChampions,
         setOwnedChampions,
         pickChampion,
+        togglePickRole,
         hoverChampion,
         resetChampion,
         resetTeam,

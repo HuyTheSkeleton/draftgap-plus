@@ -10,6 +10,8 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::async_runtime::Mutex;
 
+mod window_state;
+
 const RIOT_GAMES_CERTIFICATE: &str = "-----BEGIN CERTIFICATE-----
 MIIEIDCCAwgCCQDJC+QAdVx4UDANBgkqhkiG9w0BAQUFADCB0TELMAkGA1UEBhMC
 VVMxEzARBgNVBAgTCkNhbGlmb3JuaWExFTATBgNVBAcTDFNhbnRhIE1vbmljYTET
@@ -186,6 +188,10 @@ fn main() {
 
     tauri::Builder::default()
         .manage(state)
+        .setup(|app| {
+            window_state::install(app);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_champ_select_session,
             get_current_summoner,

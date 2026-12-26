@@ -12,6 +12,7 @@ type DraftTablePlacement =
 
 export type DraftGapConfig = {
     // DRAFT ANALYSIS
+    analyzeHovers: boolean;
     ignoreChampionWinrates: boolean;
     riskLevel: RiskLevel;
     minGames: number;

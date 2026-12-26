@@ -2,44 +2,72 @@ import {
     JSXElement,
     createContext,
     createEffect,
-    createResource,
+    createSignal,
+    onCleanup,
     useContext,
 } from "solid-js";
-import {
-    DATASET_VERSION,
-    Dataset,
-} from "@draftgap/core/src/models/dataset/Dataset";
+import { Dataset } from "@draftgap/core/src/models/dataset/Dataset";
+import { DatasetName, loadDataset } from "../utils/datasets";
 
-const fetchDataset = async (name: "30-days" | "current-patch") => {
-    try {
-        const response = await fetch(
-            `https://bucket.draftgap.com/datasets/v${DATASET_VERSION}/${name}.json`
-        );
-        const json = await response.json();
-        return json as Dataset;
-    } catch (err) {
-        return undefined;
+function createDatasetSource(name: DatasetName) {
+    const [data, setData] = createSignal<Dataset>();
+    const [status, setStatus] = createSignal<"loading" | "ready" | "failed">(
+        "loading",
+    );
+    let request: AbortController;
+    onCleanup(() => request.abort());
+
+    async function refresh() {
+        setStatus("loading");
+        request = new AbortController();
+        const timeout = setTimeout(() => request.abort(), 30000);
+        try {
+            const result = await loadDataset(name, setData, request.signal);
+            setData(result);
+            setStatus("ready");
+        } catch (error) {
+            console.warn(`Could not refresh ${name}`, error);
+            setStatus("failed");
+        } finally {
+            clearTimeout(timeout);
+        }
     }
-};
+
+    void refresh();
+    return { data, status, retry: () => status() === "failed" && refresh() };
+}
 
 function createDatasetContext() {
-    const [dataset] = createResource("current-patch", fetchDataset);
+    const current = createDatasetSource("current-patch");
+    const history = createDatasetSource("30-days");
+    const dataset = current.data;
+    const dataset30Days = history.data;
+    const sources = [current, history];
+    const hasError = () =>
+        sources.some((s) => s.status() === "failed" && !s.data());
 
-    const [dataset30Days] = createResource("30-days", fetchDataset);
+    const retry = () => sources.forEach((s) => s.retry());
 
     const isLoaded = () =>
         dataset() !== undefined && dataset30Days() !== undefined;
 
     createEffect(() => {
-        (window as any).DRAFTGAP_DEBUG = (window as any).DRAFTGAP_DEBUG || {};
-        (window as any).DRAFTGAP_DEBUG.dataset = dataset;
-        (window as any).DRAFTGAP_DEBUG.dataset30Days = dataset30Days;
+        const debugWindow = window as Window & {
+            DRAFTGAP_DEBUG?: Record<string, unknown>;
+        };
+        Object.assign((debugWindow.DRAFTGAP_DEBUG ??= {}), {
+            dataset,
+            dataset30Days,
+        });
     });
 
     return {
         dataset,
         dataset30Days,
         isLoaded,
+        hasError,
+
+        retry,
     };
 }
 

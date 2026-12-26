@@ -1,8 +1,14 @@
 # DraftGap+ Native (Windows preview)
 
-This standalone Rust/Slint preview is separate from the Tauri app. It supports manual drafts and read-only Windows League champion select (locked picks and bans, no hovers). It uses the default medium risk and 7,500 weekly game threshold. Preferences and application updates are not yet implemented.
+This standalone Rust/Slint preview is separate from the Tauri app. It supports manual drafts and read-only Windows League champion select (locked picks, bans and optional hover analysis). It defaults to medium risk and a 7,500 weekly game threshold. Application updates are not yet implemented.
 
-The app downloads the public v5 patch and 30-day datasets from bucket.draftgap.com and portrait sheets from Riot Data Dragon. Files are cached in `%LOCALAPPDATA%\DraftGapPlus\native-v5`. Cached datasets are refreshed on launch after one hour, with fallback to saved copies if a refresh fails. League discovery uses Windows PowerShell and CIM; session requests go only to the local client.
+## Settings and champion pools
+
+Star a recommendation or open Settings to edit any champion's pool membership for each role. My pool limits ally suggestions to starred champion-role combinations. Favorites first pins them above other ally picks while keeping their original tiers. Neither option changes opponent recommendations, draft scoring, bans, or filled-role exclusions. Minimum games means the weekly estimate from the last 30 days, not the current patch game count. Lower risk puts more weight on prior expectations. Ignoring base winrates leaves matchup and duo effects active for both sides.
+
+Scoring, pool, hover analysis, and stats site preferences save automatically to `%LOCALAPPDATA%\DraftGapPlus\settings.json`, separate from the dataset cache and the original Tauri preferences. If the file cannot be read, the app uses defaults without overwriting it. Move the damaged file aside and restart to save again.
+
+The app downloads the public v5 patch and 30-day datasets from bucket.draftgap.com and portrait sheets and on-demand champion splash images from Riot Data Dragon. Art requests include the champion ID, not League credentials or summoner names. Files are cached in `%LOCALAPPDATA%\DraftGapPlus\native-v5`. Cached datasets are refreshed on launch after one hour, with fallback to saved copies if a refresh fails. League discovery uses Windows PowerShell and CIM; session requests go only to the local client.
 
 ## Run from the repository root
 
@@ -15,13 +21,21 @@ cargo run --manifest-path native/Cargo.toml --release
 
 The first build downloads dependencies from crates.io. Include the generated `native/Cargo.lock` in version control after the first successful build. The release executable is `native/target/release/draftgap-native.exe`.
 
+## Role corrections and champion analysis
+
+Click a locked champion in either sidebar (or its Role button) to inspect individual base strength, duos and matchups. Combined is the isolated effect of that champion and its interactions, measured against 50% in percentage points, not the team's win probability. Team insights are still about the entire composition. Choose Team view for the full table.
+
+Select a role to move the champion or swap it with another locked pick. During live select this only changes local calculations, never the League client. SET marks a corrected role. Reset roles clears corrections for the selected team, and leaving select clears both teams' corrections. Hovered champions cannot be pinned.
+
 ## Smoke test
 
 Click Ally Mid, search for Ahri and click her row. Check that Mid and Ahri disappear from ally recommendations and both winrates update. Choose Opponent Mid and pick Zed. Compare rankings, remove picks with × and reset. With LoLalytics selected, Ahri’s Build link should open `https://lolalytics.com/lol/ahri/build/?lane=middle`.
 
 Open Draft Analysis to compare champions, duos and matchups from either team's perspective. The red, blue and white bars show the current lineup's physical, magic and true damage shares. Preview a recommendation to include it in analysis only. The sidebars stay on the actual draft. Live draft changes clear previews. Pair impact is the adjusted winrate relative to 50% after accounting for individual strength, not the raw pair winrate. Pair game counts average the two reported directions.
 
-With League running, enter champion select. Verify live picks replace the manual view, bans are hidden from suggestions, and no UI action sends a pick to League. Leaving select should restore the manual board.
+Draft Analysis → Insights flags damage skew, solo matchups, bot synergy, difficult drafts and early-to-late scaling for the selected side. These are provisional while the teams are incomplete. Previewing a pick also updates the insights.
+
+With League running, enter champion select. Other players’ eligible intents appear with a HOVER badge. Analyze hovers defaults to Off: only locks affect scoring. Toggle it on and check that hovered roles and champions leave the suggested pool and return when cleared. Your own hover is ignored so it does not block recommendations. Verify live picks replace the manual view, bans are hidden from suggestions, and no UI action sends a pick to League. Leaving select should restore the manual board.
 
 ## Release boundary
 

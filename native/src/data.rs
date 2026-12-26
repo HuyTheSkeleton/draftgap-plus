@@ -48,6 +48,60 @@ fn save(path: &Path, bytes: &[u8]) {
     }
 }
 
+pub fn thumbnail(bytes: &[u8]) -> Option<image::RgbImage> {
+    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).ok()?;
+    Some(decoded.thumbnail(480, 300).into_rgb8())
+}
+
+// Decode off the UI thread. Only the visible lineup needs to stay in memory.
+pub fn splash_worker(
+    send: impl Fn(String, Option<image::RgbImage>) -> bool + Send + 'static,
+) -> std::sync::mpsc::Sender<String> {
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let dir = cache().join("splash");
+        let _ = fs::create_dir_all(&dir);
+        let client = client().ok();
+        for id in rx {
+            let load = || {
+                if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    return None;
+                }
+                let name = if id == "Fiddlesticks" {
+                    "FiddleSticks"
+                } else {
+                    &id
+                };
+                let path = dir.join(format!("{name}_0.jpg"));
+                if let Some(img) = fs::read(&path).ok().and_then(|b| thumbnail(&b)) {
+                    return Some(img);
+                }
+                let url = format!(
+                    "https://ddragon.leagueoflegends.com/cdn/img/champion/centered/{name}_0.jpg"
+                );
+                let bytes = client
+                    .as_ref()?
+                    .get(url)
+                    .timeout(Duration::from_secs(7))
+                    .send()
+                    .ok()?
+                    .error_for_status()
+                    .ok()?
+                    .bytes()
+                    .ok()?;
+                let img = thumbnail(&bytes)?;
+                save(&path, &bytes);
+                Some(img)
+            };
+            let image = load();
+            if !send(id, image) {
+                break;
+            }
+        }
+    });
+    tx
+}
+
 pub fn load() -> Result<Data, String> {
     let dir = cache();
     let _ = fs::create_dir_all(&dir);

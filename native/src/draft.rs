@@ -5,8 +5,30 @@ use std::collections::BTreeMap;
 /// Champion keys in top, jungle, middle, bottom, support order.
 pub type Team = [Option<String>; 5];
 
-const PRIOR_GAMES: f64 = 1000.0; // Medium risk
-const MIN_WEEKLY_GAMES: f64 = 7500.0;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(default)]
+pub struct Scoring {
+    pub risk: usize,
+    pub min_games: u32,
+    pub ignore_champion_winrates: bool,
+}
+
+impl Default for Scoring {
+    fn default() -> Self {
+        Self {
+            risk: 2,
+            min_games: 7500,
+            ignore_champion_winrates: false,
+        }
+    }
+}
+
+impl Scoring {
+    fn prior_games(self) -> f64 {
+        const PRIORS: [f64; 5] = [3000.0, 2000.0, 1000.0, 500.0, 250.0];
+        PRIORS[self.risk.min(PRIORS.len() - 1)]
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub struct Dataset {
@@ -31,10 +53,27 @@ struct RoleData {
     stats: Stats,
     #[serde(default, rename = "damageProfile")]
     damage: Option<Damage>,
+    #[serde(rename = "statsByTime")]
+    by_time: Option<Vec<Option<TimeStats>>>,
     #[serde(default)]
     synergy: PairTable,
     #[serde(default)]
     matchup: PairTable,
+}
+
+// Sparse duration buckets can have null games as well as null wins.
+#[derive(Debug, Deserialize)]
+struct TimeStats {
+    games: Option<f64>,
+    wins: Option<f64>,
+}
+
+impl TimeStats {
+    fn observed(&self) -> Option<Stats> {
+        let games = self.games?;
+        let wins = self.wins?;
+        (games > 0.0 && wins >= 0.0 && wins <= games).then_some(Stats { games, wins })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,8 +200,8 @@ impl Stats {
         }
     }
 
-    fn adjusted_rating(self, prior: f64) -> f64 {
-        rating((self.wins + PRIOR_GAMES * prior) / (self.games + PRIOR_GAMES))
+    fn adjusted_rate(self, prior: f64, prior_games: f64) -> f64 {
+        (self.wins + prior_games * prior) / (self.games + prior_games)
     }
 }
 
@@ -174,7 +213,12 @@ struct Pick<'a> {
     champion_rating: f64,
 }
 
-fn picks<'a>(current: &Dataset, history: &'a Dataset, team: &'a Team) -> Vec<Pick<'a>> {
+fn picks<'a>(
+    current: &Dataset,
+    history: &'a Dataset,
+    team: &'a Team,
+    scoring: Scoring,
+) -> Vec<Pick<'a>> {
     team.iter()
         .enumerate()
         .filter_map(|(role, slot)| {
@@ -186,7 +230,15 @@ fn picks<'a>(current: &Dataset, history: &'a Dataset, team: &'a Team) -> Vec<Pic
                 role,
                 history,
                 historical_rating: rating(prior),
-                champion_rating: current.stats(key, role).adjusted_rating(prior),
+                champion_rating: if scoring.ignore_champion_winrates {
+                    0.0
+                } else {
+                    rating(
+                        current
+                            .stats(key, role)
+                            .adjusted_rate(prior, scoring.prior_games()),
+                    )
+                },
             })
         })
         .collect()
@@ -214,7 +266,7 @@ impl Pair {
             .unwrap_or_default()
     }
 
-    fn evaluate(self, a: &Pick<'_>, b: &Pick<'_>) -> (f64, f64) {
+    fn evaluate(self, a: &Pick<'_>, b: &Pick<'_>, prior_games: f64) -> (f64, f64) {
         let forward = self.stats(a, b);
         let reverse = self.stats(b, a);
         let (expected, reverse_wins) = match self {
@@ -233,19 +285,19 @@ impl Pair {
             return (0.0, 0.0);
         }
         (
-            combined.adjusted_rating(probability(expected)) - expected,
+            rating(combined.adjusted_rate(probability(expected), prior_games)) - expected,
             combined.games,
         )
     }
 }
 
-fn team_ratings(team: &[Pick<'_>]) -> (f64, f64) {
+fn team_ratings(team: &[Pick<'_>], prior_games: f64) -> (f64, f64) {
     let mut champions = 0.0;
     let mut duos = 0.0;
     for (i, pick) in team.iter().enumerate() {
         champions += pick.champion_rating;
         for partner in &team[i + 1..] {
-            duos += Pair::Duo.evaluate(pick, partner).0;
+            duos += Pair::Duo.evaluate(pick, partner, prior_games).0;
         }
     }
     (champions, duos)
@@ -271,54 +323,271 @@ pub struct Summary {
     pub overall: f64,
 }
 
-// Suggestions use a no-op visitor so ranking never allocates the detail table.
 pub fn analyze(
     current: &Dataset,
     history: &Dataset,
     team: &Team,
     enemy: &Team,
-    mut visit: impl FnMut(Contribution),
+    visit: impl FnMut(Contribution),
 ) -> Summary {
-    let allies = picks(current, history, team);
-    let opponents = picks(current, history, enemy);
-    let (enemy_champions, enemy_duos) = team_ratings(&opponents);
-    let (mut champions, mut duos, mut matchups) = (0.0, 0.0, 0.0);
-    for (i, ally) in allies.iter().enumerate() {
-        champions += ally.champion_rating;
-        visit(Contribution {
-            factor: Factor::Champion(ally.role),
-            games: current.stats(ally.key, ally.role).games,
-            rate: probability(ally.champion_rating),
-        });
-        for partner in &allies[i + 1..] {
-            let (rating, games) = Pair::Duo.evaluate(ally, partner);
-            duos += rating;
-            visit(Contribution {
-                factor: Factor::Duo(ally.role, partner.role),
-                games,
-                rate: probability(rating),
-            });
+    Scoring::default().analyze(current, history, team, enemy, visit)
+}
+
+impl Scoring {
+    /// Isolate one champion's effects, combining them in rating space like the web summary cards.
+    pub fn champion_summary(
+        self,
+        current: &Dataset,
+        history: &Dataset,
+        team: &Team,
+        enemy: &Team,
+        role: usize,
+    ) -> Option<Summary> {
+        let allies = picks(current, history, team, self);
+        let selected = allies.iter().find(|p| p.role == role)?;
+        let champions = selected.champion_rating;
+        let duos: f64 = allies
+            .iter()
+            .filter(|p| p.role != role)
+            .map(|partner| {
+                let (a, b) = if partner.role < role {
+                    (partner, selected)
+                } else {
+                    (selected, partner)
+                };
+                Pair::Duo.evaluate(a, b, self.prior_games()).0
+            })
+            .sum();
+        let matchups: f64 = picks(current, history, enemy, self)
+            .iter()
+            .map(|other| {
+                Pair::Matchup
+                    .evaluate(selected, other, self.prior_games())
+                    .0
+            })
+            .sum();
+        Some(Summary {
+            champions: probability(champions),
+            duos: probability(duos),
+            matchups: probability(matchups),
+            overall: probability(champions + duos + matchups),
+        })
+    }
+
+    // Suggestions use a no-op visitor so ranking never allocates the detail table.
+    pub fn analyze(
+        self,
+        current: &Dataset,
+        history: &Dataset,
+        team: &Team,
+        enemy: &Team,
+        mut visit: impl FnMut(Contribution),
+    ) -> Summary {
+        let prior_games = self.prior_games();
+        let allies = picks(current, history, team, self);
+        let opponents = picks(current, history, enemy, self);
+        let (enemy_champions, enemy_duos) = team_ratings(&opponents, prior_games);
+        let (mut champions, mut duos, mut matchups) = (0.0, 0.0, 0.0);
+        for (i, ally) in allies.iter().enumerate() {
+            if !self.ignore_champion_winrates {
+                champions += ally.champion_rating;
+                visit(Contribution {
+                    factor: Factor::Champion(ally.role),
+                    games: current.stats(ally.key, ally.role).games,
+                    rate: probability(ally.champion_rating),
+                });
+            }
+            for partner in &allies[i + 1..] {
+                let (rating, games) = Pair::Duo.evaluate(ally, partner, prior_games);
+                duos += rating;
+                visit(Contribution {
+                    factor: Factor::Duo(ally.role, partner.role),
+                    games,
+                    rate: probability(rating),
+                });
+            }
+            for opponent in &opponents {
+                let (rating, games) = Pair::Matchup.evaluate(ally, opponent, prior_games);
+                matchups += rating;
+                visit(Contribution {
+                    factor: Factor::Matchup(ally.role, opponent.role),
+                    games,
+                    rate: probability(rating),
+                });
+            }
         }
-        for opponent in &opponents {
-            let (rating, games) = Pair::Matchup.evaluate(ally, opponent);
-            matchups += rating;
-            visit(Contribution {
-                factor: Factor::Matchup(ally.role, opponent.role),
-                games,
-                rate: probability(rating),
-            });
+        Summary {
+            champions: probability(champions),
+            duos: probability(duos),
+            matchups: probability(matchups),
+            overall: probability(champions + duos + matchups - enemy_champions - enemy_duos),
         }
     }
-    Summary {
-        champions: probability(champions),
-        duos: probability(duos),
-        matchups: probability(matchups),
-        overall: probability(champions + duos + matchups - enemy_champions - enemy_duos),
+}
+
+#[derive(Debug)]
+pub struct Insight {
+    pub title: String,
+    pub message: String,
+    /// Relative to the chosen team: 1 advantage, 0 information, -1 disadvantage.
+    pub direction: i32,
+}
+
+// The web model sums time-specific rating residuals, not champion win rates.
+fn scaling_change(history: &Dataset, team: &Team, prior_games: f64) -> Option<f64> {
+    let mut early = 0.0;
+    let mut late = 0.0;
+    for (role, slot) in team.iter().enumerate() {
+        let Some(key) = slot else { continue };
+        let data = history.role(key, role)?;
+        let times = data.by_time.as_ref()?;
+        let first = times.first()?.as_ref()?.observed()?;
+        let last = times.get(4)?.as_ref()?.observed()?;
+        if data.stats.games == 0.0 {
+            return None;
+        }
+        let base = data.stats.adjusted_rate(0.5, prior_games);
+        let baseline = rating(base);
+        early += rating(first.adjusted_rate(base, prior_games)) - baseline;
+        late += rating(last.adjusted_rate(base, prior_games)) - baseline;
+    }
+    Some(probability(late) * 100.0 - probability(early) * 100.0)
+}
+
+fn pair_insight(title: String, label: &str, rate: f64, side: i32) -> Option<Insight> {
+    let direction = if rate >= 0.51 {
+        side
+    } else if rate <= 0.49 {
+        -side
+    } else {
+        return None;
+    };
+    Some(Insight {
+        title,
+        message: format!(
+            "{label}: adjusted effect {:+.2} pp vs neutral",
+            rate * 100.0 - 50.0
+        ),
+        direction,
+    })
+}
+
+pub fn insights(current: &Dataset, history: &Dataset, team: &Team, enemy: &Team) -> Vec<Insight> {
+    Scoring::default().insights(current, history, team, enemy)
+}
+
+impl Scoring {
+    pub fn insights(
+        self,
+        current: &Dataset,
+        history: &Dataset,
+        team: &Team,
+        enemy: &Team,
+    ) -> Vec<Insight> {
+        let mut result = Vec::new();
+        for (picks, label, side) in [(team, "Ally", 1), (enemy, "Enemy", -1)] {
+            if let Some([physical, magic, _]) = damage_shares(current, picks) {
+                for (kind, share) in [("physical", physical), ("magic", magic)] {
+                    if share >= 0.60 {
+                        result.push(Insight {
+                            title: format!("{label} damage skew"),
+                            message: format!("{:.0}% {kind} damage", share * 100.0),
+                            direction: -side,
+                        });
+                    }
+                }
+            }
+            if let Some(change) =
+                scaling_change(history, picks, self.prior_games()).filter(|d| d.abs() >= 8.0)
+            {
+                let trend = if change > 0.0 {
+                    "Scales well"
+                } else {
+                    "Falls off"
+                };
+                result.push(Insight {
+                    title: format!("{label} scaling"),
+                    message: format!("{trend} late ({change:+.1} pp adjusted vs early)"),
+                    direction: 0,
+                });
+            }
+        }
+
+        let mut losing_lanes = Vec::new();
+        let summary = self.analyze(current, history, team, enemy, |row| {
+            if row.games == 0.0 {
+                return;
+            }
+            match row.factor {
+                Factor::Duo(3, 4) => {
+                    result.extend(pair_insight("Ally bot duo".into(), "Synergy", row.rate, 1));
+                }
+                Factor::Matchup(role, other) if role == other && matches!(role, 0 | 2) => {
+                    let lane = if role == 0 { "Top" } else { "Mid" };
+                    if row.rate < 0.47 {
+                        losing_lanes.push(lane);
+                    }
+                    let name = |side: &Team| {
+                        let key = side[role].as_ref()?;
+                        Some(current.champions.get(key)?.name.as_str())
+                    };
+                    if let (Some(ally), Some(opponent)) = (name(team), name(enemy)) {
+                        result.extend(pair_insight(
+                            format!("{lane} matchup"),
+                            &format!("{ally} vs {opponent}"),
+                            row.rate,
+                            1,
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        });
+        // analyze visits only allied duos. Evaluate just the opposing bot pair.
+        if enemy[3].is_some() && enemy[4].is_some() {
+            let opponents = picks(current, history, enemy, self);
+            let bot = &opponents[opponents.len() - 2..];
+            let (rating, games) = Pair::Duo.evaluate(&bot[0], &bot[1], self.prior_games());
+            if games > 0.0 {
+                result.extend(pair_insight(
+                    "Enemy bot duo".into(),
+                    "Synergy",
+                    probability(rating),
+                    -1,
+                ));
+            }
+        }
+
+        let overall = summary.overall * 100.0;
+        let warning = if overall <= 42.0 {
+            Some(format!("Critical: {overall:.2}% estimated draft win rate"))
+        } else if losing_lanes.len() == 2 {
+            Some("Both solo lanes are heavily countered".into())
+        } else if let Some(lane) = losing_lanes.first() {
+            Some(format!("{lane} is heavily countered"))
+        } else if overall < 50.0 {
+            Some(format!("{overall:.2}% estimated draft win rate"))
+        } else {
+            None
+        };
+        if let Some(message) = warning {
+            result.push(Insight {
+                title: "Difficult draft".into(),
+                message,
+                direction: -1,
+            });
+        }
+        result.sort_by_key(|item| -item.direction);
+        result
+    }
+
+    pub fn winrate(self, current: &Dataset, history: &Dataset, team: &Team, enemy: &Team) -> f64 {
+        self.analyze(current, history, team, enemy, |_| {}).overall
     }
 }
 
 pub fn winrate(current: &Dataset, history: &Dataset, team: &Team, enemy: &Team) -> f64 {
-    analyze(current, history, team, enemy, |_| {}).overall
+    Scoring::default().winrate(current, history, team, enemy)
 }
 
 #[derive(Clone, Debug)]
@@ -336,35 +605,49 @@ pub fn suggestions(
     team: &Team,
     enemy: &Team,
 ) -> Vec<Suggestion> {
-    let mut result = Vec::new();
-    let mut trial = team.clone();
-    for key in current.champions.keys() {
-        if team.iter().chain(enemy).flatten().any(|taken| taken == key) {
-            continue;
-        }
-        for (role, slot) in team.iter().enumerate() {
-            if slot.is_some() || history.stats(key, role).games / 30.0 * 7.0 < MIN_WEEKLY_GAMES {
+    Scoring::default().suggestions(current, history, team, enemy)
+}
+
+impl Scoring {
+    pub fn suggestions(
+        self,
+        current: &Dataset,
+        history: &Dataset,
+        team: &Team,
+        enemy: &Team,
+    ) -> Vec<Suggestion> {
+        let mut result = Vec::new();
+        let mut trial = team.clone();
+        for key in current.champions.keys() {
+            if team.iter().chain(enemy).flatten().any(|taken| taken == key) {
                 continue;
             }
-            trial[role] = Some(key.clone());
-            result.push(Suggestion {
-                key: key.clone(),
-                role,
-                tier: "",
-                winrate: winrate(current, history, &trial, enemy),
-                games: current.stats(key, role).games,
-            });
-            trial[role] = None;
+            for (role, slot) in team.iter().enumerate() {
+                if slot.is_some()
+                    || history.stats(key, role).games / 30.0 * 7.0 < f64::from(self.min_games)
+                {
+                    continue;
+                }
+                trial[role] = Some(key.clone());
+                result.push(Suggestion {
+                    key: key.clone(),
+                    role,
+                    tier: "",
+                    winrate: self.winrate(current, history, &trial, enemy),
+                    games: current.stats(key, role).games,
+                });
+                trial[role] = None;
+            }
         }
+        // JS Object.keys visits numeric champion keys in ascending numeric order.
+        result.sort_by(|a, b| {
+            b.winrate
+                .total_cmp(&a.winrate)
+                .then_with(|| a.key.parse::<u32>().ok().cmp(&b.key.parse::<u32>().ok()))
+        });
+        assign_tiers(&mut result);
+        result
     }
-    // JS Object.keys visits numeric champion keys in ascending numeric order.
-    result.sort_by(|a, b| {
-        b.winrate
-            .total_cmp(&a.winrate)
-            .then_with(|| a.key.parse::<u32>().ok().cmp(&b.key.parse::<u32>().ok()))
-    });
-    assign_tiers(&mut result);
-    result
 }
 
 fn assign_tiers(sorted: &mut [Suggestion]) {
@@ -460,6 +743,99 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_apply_risk_and_include_the_exact_weekly_cutoff() {
+        let current = Dataset::parse(
+            br#"{"version":"1","championData":{
+            "1":{"id":"A","name":"A","statsByRole":{"0":{"wins":600,"games":1000}}}
+        }}"#,
+        )
+        .unwrap();
+        let history = Dataset::parse(
+            br#"{"version":"1","championData":{
+            "1":{"id":"A","name":"A","statsByRole":{"0":{"wins":1200,"games":3000}}}
+        }}"#,
+        )
+        .unwrap();
+        let empty = Team::default();
+        let mut scoring = Scoring::default();
+        assert_eq!(
+            scoring,
+            Scoring {
+                risk: 2,
+                min_games: 7500,
+                ignore_champion_winrates: false
+            }
+        );
+        scoring.min_games = 700;
+        for (risk, prior) in [3000.0, 2000.0, 1000.0, 500.0, 250.0]
+            .into_iter()
+            .enumerate()
+        {
+            scoring.risk = risk;
+            let rows = scoring.suggestions(&current, &history, &empty, &empty);
+            assert_eq!(rows.len(), 1);
+            close(rows[0].winrate, (600.0 + prior * 0.4) / (1000.0 + prior));
+        }
+        scoring.ignore_champion_winrates = true;
+        close(
+            scoring.suggestions(&current, &history, &empty, &empty)[0].winrate,
+            0.5,
+        );
+        scoring.min_games = 701;
+        assert!(scoring
+            .suggestions(&current, &history, &empty, &empty)
+            .is_empty());
+    }
+
+    #[test]
+    fn missing_duration_sample_only_skips_scaling() {
+        let data = Dataset::parse(br#"{"version":"1","championData":{"1":{"id":"A","name":"A","statsByRole":{"0":{"wins":6,"games":10,"statsByTime":[{"games":null,"wins":null},null,null,null,{"games":2,"wins":1}]}}}}}"#).unwrap();
+        let team = [Some("1".to_string()), None, None, None, None];
+        assert_eq!(
+            scaling_change(&data, &team, Scoring::default().prior_games()),
+            None
+        );
+        close(winrate(&data, &data, &team, &Team::default()), 0.6);
+    }
+
+    #[test]
+    fn champion_summary_isolates_the_selected_picks_factors() {
+        let data=Dataset::parse(br#"{"version":"1","championData":{
+            "1":{"id":"A","name":"A","statsByRole":{"0":{"wins":60,"games":100}}},
+            "2":{"id":"B","name":"B","statsByRole":{"1":{"wins":50,"games":100,"synergy":{"0":{"1":{"wins":800,"games":1000}}},"matchup":{"2":{"3":{"wins":300,"games":1000}}}}}},
+            "3":{"id":"C","name":"C","statsByRole":{"2":{"wins":50,"games":100}}}
+        }}"#).unwrap();
+        let mut team = Team::default();
+        team[0] = Some("1".into());
+        team[1] = Some("2".into());
+        let mut enemy = Team::default();
+        enemy[2] = Some("3".into());
+        let scoring = Scoring::default();
+        let a = scoring
+            .champion_summary(&data, &data, &team, &enemy, 0)
+            .unwrap();
+        let b = scoring
+            .champion_summary(&data, &data, &team, &enemy, 1)
+            .unwrap();
+        close(a.champions, 0.6);
+        close(b.champions, 0.5);
+        close(a.duos, b.duos);
+        assert!(b.duos > 0.5);
+        close(a.matchups, 0.5);
+        assert!(b.matchups < 0.5);
+        assert!(scoring
+            .champion_summary(&data, &data, &team, &enemy, 4)
+            .is_none());
+        let ignored = Scoring {
+            ignore_champion_winrates: true,
+            ..scoring
+        }
+        .champion_summary(&data, &data, &team, &enemy, 0)
+        .unwrap();
+        close(ignored.overall, a.duos);
+    }
+
+    #[test]
     fn damage_is_weighted_by_output_and_ignores_empty_roles() {
         let current = Dataset::parse(br#"{"version":"1","championData":{
             "1":{"id":"A","name":"A","statsByRole":{"0":{"wins":1,"games":2,"damageProfile":{"physical":60,"magic":10,"true":10}}}},
@@ -470,6 +846,105 @@ mod tests {
         team[0] = Some("1".into());
         team[1] = Some("2".into());
         assert_eq!(damage_shares(&current, &team), Some([0.6, 0.3, 0.1]));
+    }
+
+    #[test]
+    fn insights_use_patch_damage_and_historical_scaling() {
+        let current = Dataset::parse(
+            br#"{"version":"1","championData":{
+            "1":{"id":"A","name":"A","statsByRole":{"0":{"wins":1,"games":2,
+                "damageProfile":{"physical":30,"magic":60,"true":10}}}}
+        }}"#,
+        )
+        .unwrap();
+        let history = Dataset::parse(br#"{"version":"1","championData":{
+            "1":{"id":"A","name":"A","statsByRole":{"0":{"wins":2000,"games":4000,
+                "statsByTime":[{"wins":300,"games":1000},null,null,null,{"wins":700,"games":1000}]}}}
+        }}"#).unwrap();
+        let empty = Team::default();
+        assert!(insights(&current, &history, &empty, &empty).is_empty());
+        let mut team = Team::default();
+        team[0] = Some("1".into());
+        close(
+            scaling_change(&history, &team, Scoring::default().prior_games()).unwrap(),
+            20.0,
+        );
+        let rows = insights(&current, &history, &team, &empty);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].direction, 0);
+        assert!(rows[0].message.contains("+20.0 pp"));
+        let cautious = Scoring {
+            risk: 0,
+            ..Scoring::default()
+        };
+        let adjusted = cautious.insights(&current, &history, &team, &empty);
+        assert!(adjusted[0].message.contains("+10.0 pp"));
+        assert_eq!(rows[1].direction, -1);
+        assert_eq!(rows[1].message, "60% magic damage");
+        let reversed = insights(&current, &current, &empty, &team);
+        assert_eq!(reversed.len(), 1);
+        assert_eq!(reversed[0].direction, 1);
+    }
+
+    #[test]
+    fn solo_effects_and_difficulty_follow_the_chosen_team() {
+        let data = Dataset::parse(
+            br#"{"version":"1","championData":{
+            "1":{"id":"A","name":"A","statsByRole":{"0":{"wins":5000,"games":10000,
+                "matchup":{"0":{"2":{"wins":400,"games":1000}}}}}},
+            "2":{"id":"B","name":"B","statsByRole":{"0":{"wins":5000,"games":10000}}},
+            "3":{"id":"C","name":"C","statsByRole":{"2":{"wins":5000,"games":10000,
+                "matchup":{"2":{"4":{"wins":400,"games":1000}}}}}},
+            "4":{"id":"D","name":"D","statsByRole":{"2":{"wins":5000,"games":10000}}}
+        }}"#,
+        )
+        .unwrap();
+        let mut team = Team::default();
+        let mut enemy = Team::default();
+        team[0] = Some("1".into());
+        enemy[0] = Some("2".into());
+        let rows = insights(&data, &data, &team, &enemy);
+        assert!(rows[0].message.contains("A vs B: adjusted effect -3.33 pp"));
+        assert!(rows[1].message.contains("Top"));
+        team[2] = Some("3".into());
+        enemy[2] = Some("4".into());
+        let rows = insights(&data, &data, &team, &enemy);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row.direction == -1));
+        assert!(rows[2].message.contains("Both solo lanes"));
+        let reversed = insights(&data, &data, &enemy, &team);
+        assert_eq!(reversed.len(), 2);
+        assert!(reversed.iter().all(|row| row.direction == 1));
+    }
+
+    #[test]
+    fn bot_synergy_reverses_direction_but_not_the_duos_effect() {
+        let data = Dataset::parse(
+            br#"{"version":"1","championData":{
+            "1":{"id":"A","name":"A","statsByRole":{"3":{"wins":5000,"games":10000,
+                "synergy":{"4":{"2":{"wins":800,"games":1000}}}}}},
+            "2":{"id":"B","name":"B","statsByRole":{"4":{"wins":5000,"games":10000}}}
+        }}"#,
+        )
+        .unwrap();
+        let empty = Team::default();
+        let mut team = Team::default();
+        team[3] = Some("1".into());
+        team[4] = Some("2".into());
+        let ally = insights(&data, &data, &team, &empty);
+        assert_eq!(ally[0].direction, 1);
+        assert!(ally[0].message.contains("+10.00 pp"));
+        let enemy = insights(&data, &data, &empty, &team);
+        assert_eq!(enemy[0].direction, -1);
+        assert_eq!(enemy[0].message, ally[0].message);
+        assert!(enemy[1].message.contains("Critical: 40.00%"));
+        let scoring = Scoring {
+            risk: 3,
+            ..Scoring::default()
+        };
+        let enemy = scoring.insights(&data, &data, &empty, &team);
+        assert!(enemy[0].message.contains("+15.00 pp"));
+        assert!(enemy[1].message.contains("Critical: 35.00%"));
     }
 
     #[test]
@@ -520,6 +995,45 @@ mod tests {
         close(summary.duos, 4.0 / 7.0);
         close(winrate(&current, &history, &a, &empty), 4.0 / 7.0);
         close(winrate(&current, &history, &empty, &a), 3.0 / 7.0);
+    }
+
+    #[test]
+    fn ignoring_champions_keeps_historical_pair_baselines_on_both_sides() {
+        let data = Dataset::parse(
+            br#"{"version":"1","championData":{
+            "1":{"id":"A","name":"A","statsByRole":{"0":{"wins":6000,"games":10000,
+                "synergy":{"1":{"2":{"wins":800,"games":1000}}},
+                "matchup":{"1":{"2":{"wins":800,"games":1000}}}
+            }}},
+            "2":{"id":"B","name":"B","statsByRole":{"1":{"wins":5000,"games":10000}}}
+        }}"#,
+        )
+        .unwrap();
+        let scoring = Scoring {
+            risk: 3,
+            ignore_champion_winrates: true,
+            ..Scoring::default()
+        };
+        let empty = Team::default();
+        let mut a = Team::default();
+        let mut b = Team::default();
+        a[0] = Some("1".into());
+        b[1] = Some("2".into());
+        close(scoring.winrate(&data, &data, &a, &empty), 0.5);
+        close(scoring.winrate(&data, &data, &empty, &a), 0.5);
+        // Each one-sided report gives 400/500; the 60% prior adds 300/500.
+        // Divide posterior odds 7:3 by baseline odds 3:2 to get 14:9.
+        let mut factors = Vec::new();
+        let summary = scoring.analyze(&data, &data, &a, &b, |row| factors.push(row.factor));
+        assert!(matches!(factors.as_slice(), [Factor::Matchup(0, 1)]));
+        close(summary.champions, 0.5);
+        close(summary.overall, 14.0 / 23.0);
+        a[1] = b[1].clone();
+        factors.clear();
+        let summary = scoring.analyze(&data, &data, &a, &empty, |row| factors.push(row.factor));
+        assert!(matches!(factors.as_slice(), [Factor::Duo(0, 1)]));
+        close(summary.overall, 14.0 / 23.0);
+        close(scoring.winrate(&data, &data, &empty, &a), 9.0 / 23.0);
     }
 
     #[test]

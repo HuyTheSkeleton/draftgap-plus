@@ -1,6 +1,6 @@
 use reqwest::{blocking::Client, redirect, Certificate, StatusCode};
 use serde::Deserialize;
-use std::{thread, time::Duration};
+use std::{collections::HashSet, thread, time::Duration};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -10,6 +10,7 @@ pub enum Event {
     Draft {
         allies: [Option<String>; 5],
         enemies: [Option<String>; 5],
+        hovers: [crate::draft::Team; 2],
         fixed: [[bool; 5]; 2],
         bans: Vec<String>,
     },
@@ -143,6 +144,7 @@ fn discover() -> Option<Connection> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Session {
+    local_player_cell_id: Option<i64>,
     my_team: Vec<Player>,
     their_team: Vec<Player>,
     #[serde(default)]
@@ -157,6 +159,7 @@ struct Player {
     cell_id: Option<i64>,
     assigned_position: Option<String>,
     champion_id: Option<i64>,
+    champion_pick_intent: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -186,7 +189,11 @@ fn role(position: &str) -> Option<usize> {
     }
 }
 
-fn picks(mut players: Vec<Player>) -> ([Option<String>; 5], [bool; 5]) {
+fn picks(
+    mut players: Vec<Player>,
+    local_cell: Option<i64>,
+    unavailable: &mut HashSet<i64>,
+) -> (crate::draft::Team, crate::draft::Team, [bool; 5]) {
     // Reserve even unpicked players' roles so later locks don't shift unknowns.
     players.sort_by_key(|p| p.cell_id);
     let mut slots = [None; 5];
@@ -199,13 +206,19 @@ fn picks(mut players: Vec<Player>) -> ([Option<String>; 5], [bool; 5]) {
     }
     let mut remaining = unknown.into_iter();
     let fixed = slots.map(|slot| slot.is_some());
-    let keys = slots.map(|slot| {
-        slot.or_else(|| remaining.next())?
-            .champion_id
-            .filter(|id| *id > 0)
+    let slots = slots.map(|slot| slot.or_else(|| remaining.next()));
+    let locks = slots.map(|slot| slot?.champion_id.filter(|id| *id > 0));
+    let hovers = std::array::from_fn(|i| {
+        let player = slots[i]?;
+        if locks[i].is_some() || (local_cell.is_some() && player.cell_id == local_cell) {
+            return None;
+        }
+        player
+            .champion_pick_intent
+            .filter(|id| *id > 0 && unavailable.insert(*id))
             .map(|id| id.to_string())
     });
-    (keys, fixed)
+    (locks.map(|id| id.map(|id| id.to_string())), hovers, fixed)
 }
 
 fn parse_session(bytes: &[u8]) -> Option<Event> {
@@ -223,11 +236,22 @@ fn parse_session(bytes: &[u8]) -> Option<Event> {
     // The same ban can appear in both sources, in different orders across polls.
     bans.sort_unstable();
     bans.dedup();
-    let (allies, ours) = picks(session.my_team);
-    let (enemies, theirs) = picks(session.their_team);
+    // Both teams' locks take priority, then the first eligible hover wins.
+    let mut unavailable: HashSet<_> = bans.iter().copied().collect();
+    unavailable.extend(
+        session
+            .my_team
+            .iter()
+            .chain(&session.their_team)
+            .filter_map(|player| player.champion_id),
+    );
+    let local = session.local_player_cell_id;
+    let (allies, ally_hovers, ours) = picks(session.my_team, local, &mut unavailable);
+    let (enemies, enemy_hovers, theirs) = picks(session.their_team, local, &mut unavailable);
     Some(Event::Draft {
         allies,
         enemies,
+        hovers: [ally_hovers, enemy_hovers],
         fixed: [ours, theirs],
         bans: bans.into_iter().map(|id| id.to_string()).collect(),
     })
@@ -283,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn reserves_roles_and_ignores_hovers() {
+    fn reserves_roles_and_keeps_hovers_separate_from_locks() {
         let event = parse_session(
             br#"{
             "myTeam": [
@@ -317,6 +341,10 @@ mod tests {
                     None,
                     None
                 ],
+                hovers: [
+                    [Some("1".into()), None, None, None, None],
+                    [None, None, None, None, None],
+                ],
                 fixed: [
                     [true, false, true, true, true],
                     [false, true, false, false, false]
@@ -324,6 +352,70 @@ mod tests {
                 bans: vec![],
             })
         );
+    }
+
+    #[test]
+    fn ignores_local_hover_but_keeps_local_lock() {
+        let event = parse_session(
+            br#"{
+                "localPlayerCellId": 0,
+                "myTeam": [
+                    {"cellId": 2, "championPickIntent": 11},
+                    {"cellId": 0, "assignedPosition": "middle", "championPickIntent": 10}
+                ],
+                "theirTeam": []
+            }"#,
+        );
+        let Some(Event::Draft { hovers, .. }) = event else {
+            panic!("expected draft")
+        };
+        assert_eq!(hovers[0], [Some("11".into()), None, None, None, None]);
+
+        let event = parse_session(
+            br#"{
+                "localPlayerCellId": 0,
+                "myTeam": [{"cellId": 0, "championId": 12, "championPickIntent": 11}],
+                "theirTeam": []
+            }"#,
+        );
+        let Some(Event::Draft { allies, hovers, .. }) = event else {
+            panic!("expected draft")
+        };
+        assert_eq!(allies[0].as_deref(), Some("12"));
+        assert!(hovers.iter().flatten().all(Option::is_none));
+    }
+
+    #[test]
+    fn filters_bans_duplicate_hovers_and_locks_across_teams() {
+        let event = parse_session(
+            br#"{
+                "myTeam": [
+                    {"championPickIntent": 1},
+                    {"championPickIntent": 2},
+                    {"championPickIntent": 3},
+                    {"championPickIntent": 4},
+                    {"championPickIntent": 4}
+                ],
+                "theirTeam": [
+                    {"championId": 3, "championPickIntent": 5},
+                    {"championPickIntent": 4},
+                    {"championPickIntent": -1},
+                    {"championPickIntent": 0},
+                    {"assignedPosition": "utility", "championPickIntent": 6}
+                ],
+                "actions": [[{"type":"ban", "completed":true, "championId":1}]],
+                "bans": {"theirTeamBans":[2]}
+            }"#,
+        );
+        let Some(Event::Draft {
+            enemies, hovers, ..
+        }) = event
+        else {
+            panic!("expected draft")
+        };
+        assert_eq!(enemies[0].as_deref(), Some("3"));
+        assert_eq!(hovers[0], [None, None, None, Some("4".into()), None]);
+        assert_eq!(hovers[1], [None, None, None, None, Some("6".into())]);
     }
 
     #[test]

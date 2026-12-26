@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 mod data;
+mod settings;
 mod ui;
 use data::Data;
 use draftgap_native::{
@@ -18,6 +19,7 @@ enum Message {
     League(Event),
     Loaded(Result<Data, String>),
     Icons(data::Portraits),
+    Splash(String, Option<image::RgbImage>),
 }
 #[derive(Clone)]
 struct Sender(mpsc::Sender<Message>, slint::Weak<DraftWindow>);
@@ -48,11 +50,16 @@ impl Sender {
 
 #[derive(Default)]
 struct Board {
+    prefs: settings::Settings,
     data: Option<Data>,
     manual: [Team; 2],
+    overrides: [Team; 2],
     event: Option<Event>,
     teams: [Team; 2],
     icons: HashMap<String, Portrait>,
+    displayed: [Team; 2],
+    art: HashMap<String, Option<slint::Image>>,
+    requests: Option<mpsc::Sender<String>>,
 }
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
@@ -105,7 +112,57 @@ fn metric(title: &str, rate: f64, absolute: bool) -> Metric {
     }
 }
 impl Board {
+    fn move_role(&mut self, w: &DraftWindow, target: i32) {
+        let side = w.get_opponent() as usize;
+        let key = w.get_focus_key();
+        let Some(source) = self.teams[side]
+            .iter()
+            .position(|k| k.as_deref() == Some(key.as_str()))
+        else {
+            return;
+        };
+        if target == -1 && w.get_live() {
+            self.overrides[side] = Team::default();
+        } else if (0..5).contains(&target) {
+            let target = target as usize;
+            if let Some(Event::Draft {
+                allies, enemies, ..
+            }) = &self.event
+            {
+                let locks = if side == 0 { allies } else { enemies };
+                if !locks.contains(&self.teams[side][source]) {
+                    return;
+                }
+                // Key pins by champion rather than LCU cell so a fresh prediction can't undo a correction.
+                let displaced = &self.teams[side][target];
+                self.overrides[side][source] = displaced
+                    .clone()
+                    .filter(|k| locks.iter().flatten().any(|v| v == k));
+                self.overrides[side][target] = Some(key.to_string());
+            } else {
+                self.manual[side].swap(source, target);
+            }
+        }
+        self.render(w);
+    }
     fn analysis(&self, w: &DraftWindow, data: &Data, team: &Team, enemy: &Team, bans: &[String]) {
+        let focus_key = w.get_focus_key();
+        let focus = team
+            .iter()
+            .position(|k| k.as_deref() == Some(focus_key.as_str()));
+        if let Some(slot) = focus {
+            w.set_focused_pick(self.pick(team[slot].as_deref(), slot));
+            w.set_focus_role(slot as i32);
+            w.set_preview_key(SharedString::new());
+        } else {
+            w.set_focus_key(SharedString::new());
+            w.set_focus_role(-1);
+        }
+        w.set_role_edits(
+            self.overrides[w.get_opponent() as usize]
+                .iter()
+                .any(Option::is_some),
+        );
         let mut trial = team.clone();
         let key = w.get_preview_key().to_string();
         let slot = w.get_preview_slot() as usize;
@@ -121,69 +178,213 @@ impl Board {
         } else {
             w.set_preview_key(SharedString::new());
         }
+        if w.get_category() == 3 {
+            let items = self
+                .prefs
+                .scoring
+                .insights(&data.current, &data.history, &trial, enemy)
+                .into_iter()
+                .map(|item| {
+                    let title = if w.get_opponent() {
+                        if let Some(label) = item.title.strip_prefix("Ally ") {
+                            format!("Opponent {label}")
+                        } else if let Some(label) = item.title.strip_prefix("Enemy ") {
+                            format!("Ally {label}")
+                        } else {
+                            item.title
+                        }
+                    } else {
+                        item.title
+                    };
+                    ui::Insight {
+                        title: title.into(),
+                        message: item.message.into(),
+                        direction: item.direction,
+                    }
+                })
+                .collect();
+            w.set_insights(model(items));
+        }
         let mut rows = vec![];
-        let summary = draft::analyze(&data.current, &data.history, &trial, enemy, |row| {
-            use draft::Factor::*;
-            let (a, b, relation) = match (w.get_category(), row.factor) {
-                (0, Matchup(a, b)) => (a, self.pick(enemy[b].as_deref(), b), "vs"),
-                (1, Duo(a, b)) => (a, self.pick(trial[b].as_deref(), b), "+"),
-                (2, Champion(a)) => (a, Pick::default(), ""),
-                _ => return,
-            };
-            let mut impact = metric("", row.rate, false);
-            if row.games == 0.0 && !relation.is_empty() {
-                impact.value = "—".into();
-            }
-            rows.push((
-                row.rate,
-                Detail {
-                    first: self.pick(trial[a].as_deref(), a),
-                    second: b,
-                    relation: relation.into(),
-                    games: format!("{:.0}", row.games).into(),
-                    impact,
-                },
-            ));
-        });
+        let summary =
+            self.prefs
+                .scoring
+                .analyze(&data.current, &data.history, &trial, enemy, |row| {
+                    use draft::Factor::*;
+                    let factor = match (focus, row.factor) {
+                        (Some(slot), Duo(a, b)) if b == slot => Duo(b, a),
+                        (Some(slot), Champion(a) | Duo(a, _) | Matchup(a, _)) if slot != a => {
+                            return
+                        }
+                        (_, factor) => factor,
+                    };
+                    let (a, b, relation) = match (w.get_category(), factor) {
+                        (0, Matchup(a, b)) => (a, self.pick(enemy[b].as_deref(), b), "vs"),
+                        (1, Duo(a, b)) => (a, self.pick(trial[b].as_deref(), b), "+"),
+                        (2, Champion(a)) => (a, Pick::default(), ""),
+                        _ => return,
+                    };
+                    let mut impact = metric("", row.rate, false);
+                    if row.games == 0.0 && !relation.is_empty() {
+                        impact.value = "—".into();
+                    }
+                    rows.push((
+                        row.rate,
+                        Detail {
+                            first: self.pick(trial[a].as_deref(), a),
+                            second: b,
+                            relation: relation.into(),
+                            games: format!("{:.0}", row.games).into(),
+                            impact,
+                        },
+                    ));
+                });
+        let summary = focus
+            .and_then(|slot| {
+                self.prefs
+                    .scoring
+                    .champion_summary(&data.current, &data.history, team, enemy, slot)
+            })
+            .unwrap_or(summary);
         rows.sort_by(|a, b| b.0.total_cmp(&a.0));
         w.set_details(model(rows.into_iter().map(|(_, row)| row).collect()));
         w.set_metrics(model(vec![
-            metric("Champions", summary.champions, false),
+            if self.prefs.scoring.ignore_champion_winrates {
+                Metric {
+                    title: "Champions".into(),
+                    value: "Off".into(),
+                    direction: 0,
+                }
+            } else {
+                metric(
+                    if focus.is_some() {
+                        "Base strength"
+                    } else {
+                        "Champions"
+                    },
+                    summary.champions,
+                    false,
+                )
+            },
             metric("Duos", summary.duos, false),
             metric("Matchups", summary.matchups, false),
-            metric("Overall", summary.overall, true),
+            if focus.is_some() {
+                metric("Combined", summary.overall, false)
+            } else {
+                metric("Overall", summary.overall, true)
+            },
         ]));
     }
     fn pick(&self, key: Option<&str>, slot: usize) -> Pick {
         let champ = key.and_then(|k| self.data.as_ref()?.current.champions.get(k));
         Pick {
+            key: key.unwrap_or_default().into(),
+            pinned: false,
             name: champ.map_or(key.unwrap_or_default(), |c| &c.name).into(),
             role: ROLES[slot].into(),
+            art: Default::default(),
+            hovering: false,
             icon: champ
                 .and_then(|c| self.icons.get(&c.id))
                 .cloned()
                 .unwrap_or_default(),
         }
     }
+    fn sidebars(&self, w: &DraftWindow) {
+        let side = |i: usize| {
+            model(
+                self.displayed[i]
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, key)| {
+                        let mut pick = self.pick(key.as_deref(), slot);
+                        if let Some(k) = key {
+                            if let Some(champ) =
+                                self.data.as_ref().and_then(|d| d.current.champions.get(k))
+                            {
+                                pick.art = self
+                                    .art
+                                    .get(&champ.id)
+                                    .and_then(Option::as_ref)
+                                    .cloned()
+                                    .unwrap_or_default();
+                            }
+                            if let Some(Event::Draft { hovers, .. }) = &self.event {
+                                pick.pinned = self.overrides[i][slot] == *key;
+                                pick.hovering = hovers[i].contains(key);
+                            }
+                        }
+                        pick
+                    })
+                    .collect(),
+            )
+        };
+        w.set_allies(side(0));
+        w.set_enemies(side(1));
+    }
     fn render(&mut self, w: &DraftWindow) {
         let bans = match &self.event {
             Some(Event::Draft {
                 allies,
                 enemies,
+                hovers,
                 fixed,
                 bans,
             }) => {
                 self.teams = [allies.clone(), enemies.clone()];
-                if let Some(data) = &self.data {
-                    for (team, mask) in self.teams.iter_mut().zip(fixed) {
-                        *team = data.current.predict(team, *mask);
+                for i in 0..2 {
+                    let mut team = self.teams[i].clone();
+                    if w.get_analyze_hovers() {
+                        for (slot, hover) in team.iter_mut().zip(&hovers[i]) {
+                            if slot.is_none() {
+                                *slot = hover.clone();
+                            }
+                        }
                     }
+                    let mut mask = fixed[i];
+                    let locks = if i == 0 { allies } else { enemies };
+                    for (target, pin) in self.overrides[i].iter_mut().enumerate() {
+                        if pin.is_none() {
+                            continue;
+                        }
+                        if !locks.contains(pin) {
+                            *pin = None;
+                            continue;
+                        }
+                        if let Some(source) = team.iter().position(|k| k == pin) {
+                            team.swap(source, target);
+                            mask.swap(source, target);
+                            mask[target] = true;
+                        }
+                    }
+                    if let Some(data) = &self.data {
+                        team = data.current.predict(&team, mask);
+                    }
+                    self.teams[i] = team.clone();
+                    // Disabled intents must not affect role prediction for locked picks.
+                    if !w.get_analyze_hovers() {
+                        for (index, hover) in hovers[i].iter().enumerate() {
+                            if hover.is_none() {
+                                continue;
+                            }
+                            let slot = if team[index].is_none() {
+                                Some(index)
+                            } else {
+                                team.iter().position(Option::is_none)
+                            };
+                            if let Some(j) = slot {
+                                team[j] = hover.clone();
+                            }
+                        }
+                    }
+                    self.displayed[i] = team;
                 }
                 w.set_connection("●  Live champion select".into());
                 bans.as_slice()
             }
             other => {
                 self.teams = self.manual.clone();
+                self.displayed = self.teams.clone();
                 w.set_connection(
                     if matches!(other, Some(Event::Lobby)) {
                         "●  League connected"
@@ -196,17 +397,23 @@ impl Board {
             }
         };
         w.set_live(matches!(self.event, Some(Event::Draft { .. })));
-        let side = |i: usize| {
-            model(
-                self.teams[i]
-                    .iter()
-                    .enumerate()
-                    .map(|(slot, k)| self.pick(k.as_deref(), slot))
-                    .collect(),
-            )
-        };
-        w.set_allies(side(0));
-        w.set_enemies(side(1));
+        if let (Some(data), Some(tx)) = (&self.data, &self.requests) {
+            let visible: Vec<_> = self
+                .displayed
+                .iter()
+                .flatten()
+                .flatten()
+                .filter_map(|k| data.current.champions.get(k).map(|c| &c.id))
+                .collect();
+            self.art.retain(|id, _| visible.contains(&id));
+            for id in visible {
+                self.art.entry(id.clone()).or_insert_with(|| {
+                    let _ = tx.send(id.clone());
+                    None
+                });
+            }
+        }
+        self.sidebars(w);
         let Some(data) = &self.data else { return };
         w.set_ready(true);
         w.set_patch(
@@ -219,29 +426,64 @@ impl Board {
         );
         let i = w.get_opponent() as usize;
         let (team, enemy) = (&self.teams[i], &self.teams[1 - i]);
-        let baseline = draft::winrate(&data.current, &data.history, team, enemy);
+        let baseline = self
+            .prefs
+            .scoring
+            .winrate(&data.current, &data.history, team, enemy);
         let ally = if i == 0 { baseline } else { 1. - baseline };
         w.set_ally_rate(percent(ally));
         w.set_enemy_rate(percent(1. - ally));
         w.set_ally_mix(mix(data, &self.teams[0]));
         w.set_enemy_mix(mix(data, &self.teams[1]));
+        if w.get_settings_open() {
+            let slot = w.get_pool_role() as usize;
+            let pool = &self.prefs.pool[slot];
+            let query = normalize(&w.get_pool_search());
+            let mut roster: Vec<_> = data
+                .current
+                .champions
+                .iter()
+                .filter(|(_, c)| {
+                    query.is_empty()
+                        || normalize(&c.name).contains(&query)
+                        || normalize(&c.id).contains(&query)
+                })
+                .map(|(key, c)| ui::PoolEntry {
+                    key: key.as_str().into(),
+                    name: c.name.as_str().into(),
+                    icon: self.icons.get(&c.id).cloned().unwrap_or_default(),
+                    favorite: pool.contains(key),
+                })
+                .collect();
+            roster.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+            w.set_pool_count(pool.len() as i32);
+            w.set_roster(model(roster));
+            return;
+        }
         if w.get_analysis() {
             self.analysis(w, data, team, enemy, bans);
             return;
         }
         let query = normalize(&w.get_query());
         let role = w.get_filter();
-        let rows = draft::suggestions(&data.current, &data.history, team, enemy)
+        let mut rows: Vec<Row> = self
+            .prefs
+            .scoring
+            .suggestions(&data.current, &data.history, team, enemy)
             .into_iter()
             .filter(|s| {
                 let c = &data.current.champions[&s.key];
                 (role < 0 || role == s.role as i32)
                     && !bans.contains(&s.key)
+                    && (w.get_opponent()
+                        || !self.prefs.pool_only
+                        || self.prefs.pool[s.role].contains(&s.key))
                     && (query.is_empty()
                         || normalize(&c.name).contains(&query)
                         || normalize(&c.id).contains(&query))
             })
             .map(|s| Row {
+                favorite: self.prefs.pool[s.role].contains(&s.key),
                 pick: self.pick(Some(&s.key), s.role),
                 key: s.key.into(),
                 slot: s.role as i32,
@@ -252,15 +494,18 @@ impl Board {
                 rate: percent(s.winrate),
             })
             .collect();
+        if !w.get_opponent() && self.prefs.favorites_first {
+            rows.sort_by_key(|row| !row.favorite);
+        }
         w.set_rows(model(rows));
         w.set_notice(
             if w.get_live() {
                 format!(
-                    "Live · {} bans · Roles estimated where unassigned · Read only",
+                    "Live · {} bans · Click a locked pick to inspect or correct its role · Read only",
                     bans.len()
                 )
             } else {
-                "Click a row to pick · Select a sidebar slot to filter · × removes a pick".into()
+                "Click a row to pick · Click a champion to inspect or swap roles · × removes a pick".into()
             }
             .into(),
         );
@@ -269,9 +514,13 @@ impl Board {
         match msg {
             Message::League(event) => {
                 if w.get_live() != matches!(event, Event::Draft { .. }) {
+                    self.overrides = Default::default();
                     clear_filters(w);
                 }
-                if matches!(event, Event::Draft { .. }) {
+                let only_hovers = matches!((&self.event,&event),
+                    (Some(Event::Draft{allies:a,enemies:b,bans:c,fixed:d,..}),Event::Draft{allies,enemies,bans,fixed,..})
+                    if a==allies && b==enemies && c==bans && d==fixed);
+                if !only_hovers || w.get_analyze_hovers() {
                     w.set_preview_key(SharedString::new());
                 }
                 self.event = Some(event);
@@ -280,6 +529,18 @@ impl Board {
             Message::Loaded(Err(err)) => {
                 w.set_failed(true);
                 w.set_notice(format!("Could not load draft data: {err}").into());
+            }
+            Message::Splash(id, img) => {
+                if let (Some(slot), Some(img)) = (self.art.get_mut(&id), img) {
+                    let pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(
+                        img.as_raw(),
+                        img.width(),
+                        img.height(),
+                    );
+                    *slot = Some(slint::Image::from_rgb8(pixels));
+                    self.sidebars(w);
+                }
+                return;
             }
             Message::Icons(icons) => {
                 let mut sheets = HashMap::new();
@@ -306,6 +567,8 @@ impl Board {
     }
 }
 fn clear_filters(w: &DraftWindow) {
+    w.set_category(0);
+    w.set_focus_key(SharedString::new());
     w.set_analysis(false);
     w.set_preview_key(SharedString::new());
     w.set_filter(-1);
@@ -317,8 +580,66 @@ fn main() -> Result<(), slint::PlatformError> {
     window.set_sites(model(SITES.into_iter().map(SharedString::from).collect()));
     let (tx, rx) = mpsc::channel();
     let sender = Sender(tx, window.as_weak());
-    let board = Rc::new(RefCell::new(Board::default()));
-    board.borrow_mut().render(&window);
+    let art_sender = sender.clone();
+    let requests = data::splash_worker(move |id, img| art_sender.send(Message::Splash(id, img)));
+    let board = Rc::new(RefCell::new(Board {
+        requests: Some(requests),
+        ..Board::default()
+    }));
+    let w = &window;
+    let mut path = settings::path();
+    let preferences = match path.as_deref().map(settings::Settings::load).transpose() {
+        Ok(prefs) => prefs.unwrap_or_default(),
+        Err(_) => {
+            w.set_save_error(
+                "Cannot read settings.json. Using defaults without overwriting it.".into(),
+            );
+            path = None;
+            settings::Settings::default()
+        }
+    };
+    w.set_analyze_hovers(preferences.analyze_hovers);
+    w.set_site_index(preferences.site_index() as i32);
+    w.set_pool_only(preferences.pool_only);
+    w.set_favorites_first(preferences.favorites_first);
+    w.set_risk(preferences.scoring.risk as i32);
+    w.set_min_games(preferences.scoring.min_games as i32);
+    w.set_ignore_winrates(preferences.scoring.ignore_champion_winrates);
+    board.borrow_mut().prefs = preferences;
+    board.borrow_mut().render(w);
+    let state = board.clone();
+    let weak = window.as_weak();
+    window.on_save_settings(move || {
+        let w = weak.unwrap();
+        let mut board = state.borrow_mut();
+        let prefs = &mut board.prefs;
+        prefs.analyze_hovers = w.get_analyze_hovers();
+        prefs.site = SITES
+            .get(w.get_site_index() as usize)
+            .unwrap_or(&SITES[0])
+            .to_string();
+        prefs.pool_only = w.get_pool_only();
+        prefs.favorites_first = w.get_favorites_first();
+        prefs.scoring.risk = w.get_risk() as usize;
+        prefs.scoring.min_games = w.get_min_games() as u32;
+        prefs.scoring.ignore_champion_winrates = w.get_ignore_winrates();
+        if let Some(path) = &path {
+            w.set_save_error(if prefs.save(path).is_ok() {
+                SharedString::new()
+            } else {
+                "Cannot save settings. Changes are temporary.".into()
+            });
+        } else if w.get_save_error().is_empty() {
+            w.set_save_error("No local settings folder. Changes are temporary.".into());
+        }
+        board.render(&w);
+    });
+    let state = board.clone();
+    let weak = window.as_weak();
+    window.on_favorite(move |key, slot| {
+        state.borrow_mut().prefs.toggle(&key, slot as usize);
+        weak.unwrap().invoke_save_settings();
+    });
     let state = board.clone();
     let weak = window.as_weak();
     window.on_received(move || {
@@ -338,6 +659,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let state = board.clone();
     let weak = window.as_weak();
     window.on_refresh(move || state.borrow_mut().render(&weak.unwrap()));
+    let state = board.clone();
+    let weak = window.as_weak();
+    window.on_move_role(move |slot| state.borrow_mut().move_role(&weak.unwrap(), slot));
     let state = board.clone();
     let weak = window.as_weak();
     window.on_assign(move |key, slot| {
@@ -370,6 +694,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         let mut board = state.borrow_mut();
         board.manual[enemy as usize][slot as usize] = None;
+        w.set_focus_key(SharedString::new());
         w.set_preview_key(SharedString::new());
         w.set_analysis(false);
         w.set_opponent(enemy);
@@ -394,7 +719,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let w = weak.unwrap();
         let board = board.borrow();
         let slot = slot as usize;
-        let Some(key) = &board.teams[enemy as usize][slot] else {
+        let Some(key) = &board.displayed[enemy as usize][slot] else {
             return;
         };
         let Some(champ) = board
@@ -465,11 +790,70 @@ mod tests {
         w.set_query("Ahri".into());
         w.set_filter(2);
         board.render(&w);
+        let ahri = w.get_rows().row_data(0).unwrap();
+        assert_eq!(ahri.key, "103");
+        clear_filters(&w);
+        board.prefs.toggle("103", 2);
+        board.prefs.favorites_first = true;
+        w.set_favorites_first(true);
+        board.render(&w);
         assert_eq!(w.get_rows().row_data(0).unwrap().key, "103");
+        board.prefs.pool_only = true;
+        w.set_pool_only(true);
+        board.render(&w);
+        assert_eq!(w.get_rows().row_count(), 1);
+        let favorite = w.get_rows().row_data(0).unwrap();
+        assert!(favorite.favorite);
+        assert_eq!(favorite.rate, ahri.rate);
+        assert_eq!(favorite.tier, ahri.tier);
+        w.set_opponent(true);
+        board.render(&w);
+        assert!(w.get_rows().row_count() > 1);
+        w.set_opponent(false);
+        w.set_settings_open(true);
+        board.render(&w);
+        assert_eq!(w.get_pool_count(), 1);
+        assert!(w.get_roster().iter().any(|c| c.key == "103" && c.favorite));
+        let mut settings_pixels = vec![Rgb8Pixel::default(); 1220 * 790];
+        assert!(screen.draw_if_needed(|renderer| {
+            renderer.render(&mut settings_pixels, 1220);
+        }));
+        let rgb: Vec<u8> = settings_pixels
+            .iter()
+            .flat_map(|p| [p.r, p.g, p.b])
+            .collect();
+        std::fs::write("target/settings.rgb", rgb).unwrap();
+        w.set_pool_role(0);
+        board.render(&w);
+        assert_eq!(w.get_pool_count(), 0);
+        w.set_settings_open(false);
         board.manual[0][2] = Some("103".into());
+        board.render(&w);
+        assert_eq!(w.get_rows().row_count(), 0);
+        assert_eq!(w.get_ally_rate(), ahri.rate);
+        board.prefs = settings::Settings::default();
+        w.set_pool_only(false);
+        w.set_favorites_first(false);
         clear_filters(&w);
         board.render(&w);
         assert!(w.get_rows().iter().all(|r| r.slot != 2 && r.key != "103"));
+        w.set_analysis(true);
+        w.set_focus_key("103".into());
+        board.manual[0][0] = Some("86".into());
+        board.manual[0][1] = Some("64".into());
+        w.set_category(1);
+        board.render(&w);
+        assert_eq!(w.get_details().row_count(), 2);
+        assert!(w.get_details().iter().all(|r| r.first.key == "103"));
+        board.move_role(&w, 0);
+        assert_eq!(board.manual[0][0].as_deref(), Some("103"));
+        assert_eq!(board.manual[0][2].as_deref(), Some("86"));
+        assert_eq!(w.get_focus_role(), 0);
+        board.move_role(&w, 2);
+        board.manual[0][0] = None;
+        board.manual[0][1] = None;
+        clear_filters(&w);
+        board.render(&w);
         let mut enemies = Team::default();
         enemies[0] = Some("238".into());
         board.receive(
@@ -477,6 +861,10 @@ mod tests {
             Message::League(Event::Draft {
                 allies: board.manual[0].clone(),
                 enemies,
+                hovers: [
+                    [None, None, None, None, Some("412".into())],
+                    Team::default(),
+                ],
                 fixed: [[true; 5], [false; 5]],
                 bans: vec!["14".into()],
             }),
@@ -484,6 +872,27 @@ mod tests {
         assert!(w.get_live());
         assert_eq!(w.get_enemies().row_data(2).unwrap().name, "Zed");
         assert!(w.get_rows().iter().all(|r| r.key != "14"));
+        assert!(w.get_allies().row_data(4).unwrap().hovering);
+        assert!(board.teams[0][4].is_none());
+        let locked_rate = w.get_ally_rate();
+        w.set_analyze_hovers(true);
+        board.render(&w);
+        assert_eq!(board.teams[0][4].as_deref(), Some("412"));
+        assert!(w.get_rows().iter().all(|r| r.slot != 4 && r.key != "412"));
+        w.set_analyze_hovers(false);
+        board.render(&w);
+        assert_eq!(w.get_ally_rate(), locked_rate);
+        for id in ["Ahri", "Zed", "Thresh"] {
+            if let Ok(bytes) = std::fs::read(format!("target/{id}.jpg")) {
+                board.art.insert(id.into(), None);
+                board.receive(
+                    &w,
+                    Message::Splash(id.into(), Some(data::thumbnail(&bytes).unwrap())),
+                );
+                assert!(board.art[id].is_some());
+            }
+        }
+        screen.request_redraw();
         let mut pixels = vec![Rgb8Pixel::default(); 1220 * 790];
         assert!(screen.draw_if_needed(|renderer| {
             renderer.render(&mut pixels, 1220);
@@ -508,6 +917,15 @@ mod tests {
         }));
         let rgb: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
         std::fs::write("target/analysis.rgb", rgb).unwrap();
+        w.set_category(3);
+        board.render(&w);
+        assert!(w.get_insights().row_count() > 0);
+        screen.request_redraw();
+        assert!(screen.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 1220);
+        }));
+        let rgb: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        std::fs::write("target/insights.rgb", rgb).unwrap();
         w.set_category(1);
         board.render(&w);
         assert_eq!(w.get_details().row_count(), 1);
@@ -519,7 +937,37 @@ mod tests {
         assert!(w.get_preview_key().is_empty());
         assert_eq!(w.get_details().row_count(), 0);
         assert_eq!(w.get_metrics().row_data(3).unwrap().value, baseline);
+        w.set_focus_key("238".into());
+        w.set_opponent(true);
+        w.set_category(0);
+        board.render(&w);
+        assert_eq!(w.get_focus_role(), 2);
+        assert_eq!(w.get_details().row_count(), 1);
+        assert_eq!(w.get_details().row_data(0).unwrap().first.name, "Zed");
+        board.move_role(&w, 0);
+        assert_eq!(board.teams[1][0].as_deref(), Some("238"));
+        assert!(w.get_enemies().row_data(0).unwrap().pinned);
+        let mut changed = board.event.clone().unwrap();
+        if let Event::Draft { enemies, .. } = &mut changed {
+            enemies[1] = Some("86".into());
+        }
+        board.receive(&w, Message::League(changed));
+        assert_eq!(board.teams[1][0].as_deref(), Some("238"));
+        assert_eq!(w.get_focus_role(), 0);
+        assert_eq!(w.get_details().row_count(), 1);
+        screen.request_redraw();
+        assert!(screen.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 1220);
+        }));
+        let rgb: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        std::fs::write("target/champion.rgb", rgb).unwrap();
+        board.move_role(&w, -1);
+        assert!(!w.get_role_edits());
+        assert_eq!(w.get_focus_role(), 2);
+        board.move_role(&w, 0);
         board.receive(&w, Message::League(Event::Lobby));
+        assert_eq!(board.overrides, [Team::default(), Team::default()]);
+        assert!(w.get_focus_key().is_empty());
         assert!(!w.get_live());
         assert_eq!(board.teams, board.manual);
     }

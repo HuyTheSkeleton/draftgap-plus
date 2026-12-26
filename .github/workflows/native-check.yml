@@ -1,0 +1,21 @@
+name: Native Windows checks
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths: ['native/**', '.github/workflows/native-check.yml']
+  pull_request:
+    paths: ['native/**', '.github/workflows/native-check.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --all-targets
+      - run: cargo build --release

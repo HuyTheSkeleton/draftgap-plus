@@ -1,0 +1,357 @@
+use reqwest::{blocking::Client, redirect, Certificate, StatusCode};
+use serde::Deserialize;
+use std::{thread, time::Duration};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Offline,
+    /// The client is reachable but has no active champ select session.
+    Lobby,
+    Draft {
+        allies: [Option<String>; 5],
+        enemies: [Option<String>; 5],
+        fixed: [[bool; 5]; 2],
+        bans: Vec<String>,
+    },
+}
+
+/// Delivers the initial state and subsequent changes on a worker thread.
+/// Returning false from the callback stops polling.
+pub fn watch(send: impl Fn(Event) -> bool + Send + 'static) {
+    thread::spawn(move || {
+        let Ok(client) = client() else {
+            send(Event::Offline);
+            return;
+        };
+        let mut connection = None;
+        let mut previous = None;
+        loop {
+            if connection.is_none() {
+                connection = discover();
+            }
+            let event = connection
+                .as_ref()
+                .and_then(|lcu| lcu.poll(&client))
+                .unwrap_or(Event::Offline);
+            let delay = match event {
+                Event::Offline => {
+                    connection = None;
+                    Duration::from_secs(5)
+                }
+                Event::Lobby => Duration::from_secs(1),
+                Event::Draft { .. } => Duration::from_millis(500),
+            };
+            if previous.as_ref() != Some(&event) {
+                if !send(event.clone()) {
+                    return;
+                }
+                previous = Some(event);
+            }
+            thread::sleep(delay);
+        }
+    });
+}
+
+fn client() -> reqwest::Result<Client> {
+    Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(Certificate::from_pem(RIOT_GAMES_CERTIFICATE.as_bytes())?)
+        .timeout(Duration::from_secs(3))
+        .build()
+}
+
+struct Connection {
+    port: u16,
+    token: String,
+}
+
+impl Connection {
+    fn parse(line: &str) -> Option<Self> {
+        let mut port = None;
+        let mut token = None;
+        for arg in line.split_ascii_whitespace() {
+            let arg = arg.trim_matches('"');
+            if let Some(value) = arg.strip_prefix("--app-port=") {
+                port = value
+                    .trim_matches('"')
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|p| *p != 0);
+            } else if let Some(value) = arg.strip_prefix("--remoting-auth-token=") {
+                let value = value.trim_matches('"');
+                if !value.is_empty()
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                {
+                    token = Some(value.to_owned());
+                }
+            }
+        }
+        Some(Self {
+            port: port?,
+            token: token?,
+        })
+    }
+
+    fn poll(&self, client: &Client) -> Option<Event> {
+        let response = client
+            .get(format!(
+                "https://127.0.0.1:{}/lol-champ-select/v1/session",
+                self.port
+            ))
+            .basic_auth("riot", Some(&self.token))
+            .send()
+            .ok()?;
+        match response.status() {
+            StatusCode::NOT_FOUND => Some(Event::Lobby),
+            StatusCode::OK => parse_session(&response.bytes().ok()?),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn discover() -> Option<Connection> {
+    use std::{os::windows::process::CommandExt, path::PathBuf, process::Command};
+
+    let powershell = PathBuf::from(std::env::var_os("SystemRoot")?)
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let output = Command::new(powershell)
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
+        .arg(r#"Get-CimInstance -ClassName Win32_Process -Filter "Name='LeagueClientUx.exe'" -Property CommandLine -OperationTimeoutSec 3 | Select-Object -ExpandProperty CommandLine"#)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    // Never combine fields from different processes or log their command lines.
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(Connection::parse)
+}
+
+#[cfg(not(windows))]
+fn discover() -> Option<Connection> {
+    None
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Session {
+    my_team: Vec<Player>,
+    their_team: Vec<Player>,
+    #[serde(default)]
+    actions: Vec<Vec<Action>>,
+    #[serde(default)]
+    bans: Bans,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Player {
+    cell_id: Option<i64>,
+    assigned_position: Option<String>,
+    champion_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct Action {
+    #[serde(rename = "type")]
+    kind: String,
+    completed: bool,
+    #[serde(rename = "championId")]
+    champion_id: Option<i64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Bans {
+    my_team_bans: Vec<i64>,
+    their_team_bans: Vec<i64>,
+}
+
+fn role(position: &str) -> Option<usize> {
+    match position.to_ascii_lowercase().as_str() {
+        "top" => Some(0),
+        "jungle" => Some(1),
+        "middle" | "mid" => Some(2),
+        "bottom" | "adc" | "bot" => Some(3),
+        "utility" | "support" => Some(4),
+        _ => None,
+    }
+}
+
+fn picks(mut players: Vec<Player>) -> ([Option<String>; 5], [bool; 5]) {
+    // Reserve even unpicked players' roles so later locks don't shift unknowns.
+    players.sort_by_key(|p| p.cell_id);
+    let mut slots = [None; 5];
+    let mut unknown = Vec::new();
+    for player in &players {
+        match player.assigned_position.as_deref().and_then(role) {
+            Some(i) if slots[i].is_none() => slots[i] = Some(player),
+            _ => unknown.push(player),
+        }
+    }
+    let mut remaining = unknown.into_iter();
+    let fixed = slots.map(|slot| slot.is_some());
+    let keys = slots.map(|slot| {
+        slot.or_else(|| remaining.next())?
+            .champion_id
+            .filter(|id| *id > 0)
+            .map(|id| id.to_string())
+    });
+    (keys, fixed)
+}
+
+fn parse_session(bytes: &[u8]) -> Option<Event> {
+    let session: Session = serde_json::from_slice(bytes).ok()?;
+    let mut bans: Vec<_> = session
+        .actions
+        .into_iter()
+        .flatten()
+        .filter(|a| a.completed && a.kind == "ban")
+        .filter_map(|a| a.champion_id)
+        .chain(session.bans.my_team_bans)
+        .chain(session.bans.their_team_bans)
+        .filter(|id| *id > 0)
+        .collect();
+    // The same ban can appear in both sources, in different orders across polls.
+    bans.sort_unstable();
+    bans.dedup();
+    let (allies, ours) = picks(session.my_team);
+    let (enemies, theirs) = picks(session.their_team);
+    Some(Event::Draft {
+        allies,
+        enemies,
+        fixed: [ours, theirs],
+        bans: bans.into_iter().map(|id| id.to_string()).collect(),
+    })
+}
+
+const RIOT_GAMES_CERTIFICATE: &str = "-----BEGIN CERTIFICATE-----
+MIIEIDCCAwgCCQDJC+QAdVx4UDANBgkqhkiG9w0BAQUFADCB0TELMAkGA1UEBhMC
+VVMxEzARBgNVBAgTCkNhbGlmb3JuaWExFTATBgNVBAcTDFNhbnRhIE1vbmljYTET
+MBEGA1UEChMKUmlvdCBHYW1lczEdMBsGA1UECxMUTG9MIEdhbWUgRW5naW5lZXJp
+bmcxMzAxBgNVBAMTKkxvTCBHYW1lIEVuZ2luZWVyaW5nIENlcnRpZmljYXRlIEF1
+dGhvcml0eTEtMCsGCSqGSIb3DQEJARYeZ2FtZXRlY2hub2xvZ2llc0ByaW90Z2Ft
+ZXMuY29tMB4XDTEzMTIwNDAwNDgzOVoXDTQzMTEyNzAwNDgzOVowgdExCzAJBgNV
+BAYTAlVTMRMwEQYDVQQIEwpDYWxpZm9ybmlhMRUwEwYDVQQHEwxTYW50YSBNb25p
+Y2ExEzARBgNVBAoTClJpb3QgR2FtZXMxHTAbBgNVBAsTFExvTCBHYW1lIEVuZ2lu
+ZWVyaW5nMTMwMQYDVQQDEypMb0wgR2FtZSBFbmdpbmVlcmluZyBDZXJ0aWZpY2F0
+ZSBBdXRob3JpdHkxLTArBgkqhkiG9w0BCQEWHmdhbWV0ZWNobm9sb2dpZXNAcmlv
+dGdhbWVzLmNvbTCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAKoJemF/
+6PNG3GRJGbjzImTdOo1OJRDI7noRwJgDqkaJFkwv0X8aPUGbZSUzUO23cQcCgpYj
+21ygzKu5dtCN2EcQVVpNtyPuM2V4eEGr1woodzALtufL3Nlyh6g5jKKuDIfeUBHv
+JNyQf2h3Uha16lnrXmz9o9wsX/jf+jUAljBJqsMeACOpXfuZy+YKUCxSPOZaYTLC
+y+0GQfiT431pJHBQlrXAUwzOmaJPQ7M6mLfsnpHibSkxUfMfHROaYCZ/sbWKl3lr
+ZA9DbwaKKfS1Iw0ucAeDudyuqb4JntGU/W0aboKA0c3YB02mxAM4oDnqseuKV/CX
+8SQAiaXnYotuNXMCAwEAATANBgkqhkiG9w0BAQUFAAOCAQEAf3KPmddqEqqC8iLs
+lcd0euC4F5+USp9YsrZ3WuOzHqVxTtX3hR1scdlDXNvrsebQZUqwGdZGMS16ln3k
+WObw7BbhU89tDNCN7Lt/IjT4MGRYRE+TmRc5EeIXxHkQ78bQqbmAI3GsW+7kJsoO
+q3DdeE+M+BUJrhWorsAQCgUyZO166SAtKXKLIcxa+ddC49NvMQPJyzm3V+2b1roP
+SvD2WV8gRYUnGmy/N0+u6ANq5EsbhZ548zZc+BI4upsWChTLyxt2RxR7+uGlS1+5
+EcGfKZ+g024k/J32XP4hdho7WYAS2xMiV83CfLR/MNi8oSMaVQTdKD8cpgiWJk3L
+XWehWA==
+-----END CERTIFICATE-----
+";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_only_complete_lcu_arguments() {
+        let connection = Connection::parse(
+            r#""LeagueClientUx.exe" "--app-port=1234" --remoting-auth-token="abc-123_X""#,
+        )
+        .unwrap();
+        assert_eq!(connection.port, 1234);
+        assert_eq!(connection.token, "abc-123_X");
+        for line in [
+            "--app-port=1 --riotclient-auth-token=abc",
+            "--app-port=65536 --remoting-auth-token=abc",
+            "--app-port=0 --remoting-auth-token=abc",
+            "--app-port=1 --remoting-auth-token=",
+        ] {
+            assert!(Connection::parse(line).is_none());
+        }
+    }
+
+    #[test]
+    fn reserves_roles_and_ignores_hovers() {
+        let event = parse_session(
+            br#"{
+            "myTeam": [
+                {"championId": 2},
+                {"assignedPosition":"utility", "championId": 5},
+                {"assignedPosition":"middle", "championId": 3},
+                {"assignedPosition":"bottom", "championId": 4},
+                {"assignedPosition":"top", "championId": 0, "championPickIntent": 1}
+            ],
+            "theirTeam": [
+                {"cellId": 7, "championId": 9},
+                {"cellId": 5, "championId": 7, "assignedPosition":"JUNGLE"},
+                {"cellId": 6, "championId": 8, "assignedPosition":"jungle"}
+            ]
+        }"#,
+        );
+        assert_eq!(
+            event,
+            Some(Event::Draft {
+                allies: [
+                    None,
+                    Some("2".into()),
+                    Some("3".into()),
+                    Some("4".into()),
+                    Some("5".into())
+                ],
+                enemies: [
+                    Some("8".into()),
+                    Some("7".into()),
+                    Some("9".into()),
+                    None,
+                    None
+                ],
+                fixed: [
+                    [true, false, true, true, true],
+                    [false, true, false, false, false]
+                ],
+                bans: vec![],
+            })
+        );
+    }
+
+    #[test]
+    fn merges_completed_and_reported_bans() {
+        let event = parse_session(
+            br#"{
+            "myTeam": [], "theirTeam": [],
+            "actions": [[
+                {"type":"ban", "completed":false, "championId":1},
+                {"type":"pick", "completed":true, "championId":2}
+            ], [
+                {"type":"ban", "completed":true, "championId":10},
+                {"type":"ban", "completed":true, "championId":-1},
+                {"type":"ban", "completed":true, "championId":3}
+            ]],
+            "bans": {"myTeamBans":[10,0], "theirTeamBans":[4,-1]}
+        }"#,
+        );
+        let Some(Event::Draft { bans, .. }) = event else {
+            panic!("expected draft")
+        };
+        assert_eq!(bans, ["3", "4", "10"]);
+    }
+
+    #[test]
+    fn rejects_invalid_sessions() {
+        assert!(parse_session(b"not json").is_none());
+        assert!(parse_session(br#"{"errorCode":"RPC_ERROR"}"#).is_none());
+        assert!(parse_session(br#"{"myTeam":[],"theirTeam":null}"#).is_none());
+    }
+}

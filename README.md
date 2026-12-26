@@ -68,7 +68,7 @@ DraftGap+ keeps all the excellent features that make the original tool great:
 
 ## 📜 Changelog
 
-- **v4.5.0** – Performance and quality of life
+- **v4.5.0** – 2026-12-27
   - Reuse cached patch and 30-day statistics while checking for updates in the background.
   - Remember Analyze Hovers and desktop window size, position, and maximized state.
   - Keep the current selection, filters, and view when locking or unlocking a role.

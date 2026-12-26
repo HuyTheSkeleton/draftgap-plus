@@ -7,6 +7,7 @@ import {
     Row,
     SortingState,
 } from "@tanstack/solid-table";
+import { useTooltip } from "../../contexts/TooltipContext";
 import { useDraft } from "../../contexts/DraftContext";
 import { Role } from "@draftgap/core/src/models/Role";
 import { Suggestion } from "@draftgap/core/src/draft/suggestions";
@@ -38,6 +39,8 @@ import { useTraining } from "../../contexts/TrainingContext";
 
 export default function DraftTable() {
     const owner = getOwner();
+    const { setPopoverVisible, setPopoverTarget } = useTooltip();
+    let waitingForMovement = false;
     const { dataset } = useDataset();
     const { allyDraftAnalysis, opponentDraftAnalysis } = useDraftAnalysis();
     const {
@@ -486,6 +489,10 @@ export default function DraftTable() {
             return;
         }
 
+        waitingForMovement = true;
+        setPopoverVisible(false);
+        setPopoverTarget(null);
+
         if (isTrainingMode()) {
             setSearch("");
 
@@ -618,6 +625,7 @@ export default function DraftTable() {
                     (el as any)._tooltipInitialized = true;
 
                     tooltip(el, () => {
+                        waitingForMovement = false;
                         if (isTrainingMode() && !trainingFeedbackPending()) {
                             return { content: null };
                         }
@@ -826,9 +834,9 @@ export default function DraftTable() {
                         if (positive.length + negative.length === 0) {
                             return { content: null };
                         }
-                        return { content };
+                        return { content, delay: 0 };
                         }) || { content: null };
-                    });
+                    }, () => waitingForMovement);
                     if (!(el as any)._trainingHoverAttached) {
                         (el as any)._trainingHoverAttached = true;
                         const onMouseEnter = () => {

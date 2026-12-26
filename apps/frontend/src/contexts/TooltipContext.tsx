@@ -16,7 +16,7 @@ export const createTooltipContext = () => {
     const [popoverPlacement, setPopoverPlacement] =
         createSignal<Placement>("auto");
     const [popoverTarget, setPopoverTarget] = createSignal<HTMLElement | null>(
-        null
+        null,
     );
     const [popoverVisible, setPopoverVisible] = createSignal(false);
 
@@ -56,7 +56,10 @@ export function TooltipProvider(props: { children: JSX.Element }) {
     return (
         <TooltipContext.Provider value={ctx}>
             {props.children}
-            <div class="absolute z-[1000] top-0 left-0">
+            <div
+                class="pointer-events-none absolute z-[1000] top-0 left-0"
+                hidden={!ctx.popoverTarget()}
+            >
                 <Transition
                     enterActiveClass="transition-opacity duration-100 ease-out"
                     enterClass="opacity-0"

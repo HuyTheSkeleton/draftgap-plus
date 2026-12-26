@@ -8,7 +8,8 @@
 
 **Stack**: TypeScript, Node.js, Solid.js, Tauri (Rust), Vite, Tailwind CSS, TanStack Table/Query
 
-**Entry**: 
+**Entry**:
+
 - Dev: `pnpm dev` (frontend with vite dev server)
 - Desktop: `pnpm tauri` or `pnpm tauri-dev`
 - Dataset service: `pnpm start` (in @draftgap/dataset)
@@ -57,30 +58,30 @@ draftgap-plus/
 
 ## Configuration
 
-| Setting | Value | Location |
-|---------|-------|----------|
-| Package Manager | pnpm@9.2.0 | package.json |
-| Node Version | ^20+ (inferred from @types/node 25.4) | package.json |
-| Tauri App ID | com.draftgapplus | tauri.conf.json |
-| Tauri Product Name | DraftGapPlus | tauri.conf.json |
-| Vite Dev Port | 3000 (inferred) | tauri.conf.json devPath |
-| Frontend Build Output | dist/ | tauri.conf.json distDir |
-| Build Pipeline | Turbo | turbo.json |
+| Setting               | Value                                 | Location                |
+| --------------------- | ------------------------------------- | ----------------------- |
+| Package Manager       | pnpm@9.2.0                            | package.json            |
+| Node Version          | ^20+ (inferred from @types/node 25.4) | package.json            |
+| Tauri App ID          | com.draftgapplus                      | tauri.conf.json         |
+| Tauri Product Name    | DraftGapPlus                          | tauri.conf.json         |
+| Vite Dev Port         | 3000 (inferred)                       | tauri.conf.json devPath |
+| Frontend Build Output | dist/                                 | tauri.conf.json distDir |
+| Build Pipeline        | Turbo                                 | turbo.json              |
 
 ## Dependencies
 
-| Package | Version | Purpose |
-|---------|---------|---------|
-| @tauri-apps/api | ^1.5.1 | Tauri JS bindings (IPC, window control) |
-| solid-js | ^1.8.6 | Reactive UI framework |
-| @tanstack/solid-table | ^8.10.7 | Data table component (suggestions table) |
-| @tanstack/solid-query | ^5.12.0 | Server state management |
-| @aws-sdk/client-s3 | ^3.462.0 | S3 data storage / champion datasets |
-| tailwind-css | ~3.x | Utility-first CSS (via tailwind.config.js) |
-| vite | ~4.x | Frontend bundler |
-| turbo | ^2.8.15 | Monorepo task orchestration |
-| tsx | ^4.19.2 | TS execution (scripts) |
-| typescript | ^5.3.2 | Language |
+| Package               | Version  | Purpose                                    |
+| --------------------- | -------- | ------------------------------------------ |
+| @tauri-apps/api       | ^1.5.1   | Tauri JS bindings (IPC, window control)    |
+| solid-js              | ^1.8.6   | Reactive UI framework                      |
+| @tanstack/solid-table | ^8.10.7  | Data table component (suggestions table)   |
+| @tanstack/solid-query | ^5.12.0  | Server state management                    |
+| @aws-sdk/client-s3    | ^3.462.0 | S3 data storage / champion datasets        |
+| tailwind-css          | ~3.x     | Utility-first CSS (via tailwind.config.js) |
+| vite                  | ~4.x     | Frontend bundler                           |
+| turbo                 | ^2.8.15  | Monorepo task orchestration                |
+| tsx                   | ^4.19.2  | TS execution (scripts)                     |
+| typescript            | ^5.3.2   | Language                                   |
 
 ## Environments
 
@@ -91,20 +92,24 @@ draftgap-plus/
 ## API / Interface Contract
 
 **LCU Integration** (Tauri invokes):
+
 - Real-time lobby detection (summoner name, team composition, bans)
 - Champion selection lifecycle hooks
 
 **Core Library Exports** (@draftgap/core):
+
 - Draft analysis calculations (matchup ratings, synergy scoring, tier assignment)
 - Rate/risk models
 - Statistical utilities
 
 **Frontend Routes** (Solid.js):
+
 - Draft view: champion suggestions table, filters (role, favorites, bans)
 - Analysis tab: champion popularity, power level, matchup matrix
 - Settings: user preferences, owned champion list
 
 **Dataset Service** (@draftgap/dataset):
+
 - Lolalytics data aggregation (champion winrates, matchup data, role stats)
 - S3 upload for client consumption
 
@@ -114,4 +119,4 @@ draftgap-plus/
 - Must maintain LCU client compatibility (requires running LoL client for lobby auto-detection)
 - Unopinionated recommendations (no subjective tier inflation; strict statistical basis needed)
 - All responses from draft analysis must complete intra-turn (during champselect phase)
-- Monorepo requires all packages to maintain version parity (currently 4.0.1 root, 2.13.0 frontend, 2.3.2 core)
+- Monorepo requires all packages to maintain version parity (currently 4.6.0)

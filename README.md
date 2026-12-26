@@ -68,6 +68,9 @@ DraftGap+ keeps all the excellent features that make the original tool great:
 
 ## 📜 Changelog
 
+- **v4.6.0** – 2026-12-27
+  - The Windows app now checks for updates automatically at startup.
+  - **Upgrading from an earlier version?** Install v4.6.0 manually using the `.msi` installer. Future updates will be available in the app.
 - **v4.5.0** – 2026-12-27
   - Reuse cached patch and 30-day statistics while checking for updates in the background.
   - Remember Analyze Hovers and desktop window size, position, and maximized state.

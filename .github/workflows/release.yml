@@ -5,7 +5,7 @@ permissions:
 on:
   push:
     tags:
-      - 'v*' # This triggers only when you push a tag like v1.0, v2.0, etc.
+      - "v*" # This triggers only when you push a tag like v1.0, v2.0, etc.
 
 jobs:
   build-windows:
@@ -21,7 +21,7 @@ jobs:
       - name: Install pnpm
         uses: pnpm/action-setup@v3
         with:
-          version: 9
+          version: 9.2.0
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -31,15 +31,46 @@ jobs:
           cd apps/frontend
           pnpm install
 
-      - name: Build App
+      - name: Build and sign Windows update (Tauri v1)
+        working-directory: apps/frontend
+        env:
+          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
+          TAURI_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
         run: |
-          cd apps/frontend
-          pnpm tauri build
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          if ($env:GITHUB_REF_NAME -ne "v$($config.package.version)") {
+            throw 'Release tag must match v<package.version> in tauri.conf.json'
+          }
+          if (!$config.tauri.updater.pubkey.Trim() -or !$env:TAURI_PRIVATE_KEY -or !$env:TAURI_KEY_PASSWORD) {
+            throw 'Set tauri.updater.pubkey and the TAURI_PRIVATE_KEY and TAURI_KEY_PASSWORD secrets before releasing'
+          }
+          pnpm tauri build --bundles msi,updater
+
+      - name: Generate updater manifest
+        working-directory: apps/frontend/src-tauri/target/release/bundle/msi
+        run: |
+          $archives = @(Get-ChildItem -File *.msi.zip)
+          if ($archives.Count -ne 1) { throw 'Expected exactly one MSI update archive' }
+          $archive = $archives[0]
+          $signature = (Get-Content "$($archive.FullName).sig" -Raw).Trim()
+          if (!$signature) { throw 'Missing updater signature' }
+          @{
+            version = $env:GITHUB_REF_NAME.Substring(1)
+            pub_date = [DateTime]::UtcNow.ToString('o')
+            platforms = @{
+              'windows-x86_64' = @{
+                signature = $signature
+                url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/$($archive.Name)"
+              }
+            }
+          } | ConvertTo-Json -Depth 4 | Set-Content latest.json -Encoding utf8NoBOM
 
       - name: Create Release
-        uses: softprops/action-gh-release@v1
-        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
         with:
-          files: apps/frontend/src-tauri/target/release/bundle/msi/*.msi
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          fail_on_unmatched_files: true
+          files: |
+            apps/frontend/src-tauri/target/release/bundle/msi/*.msi
+            apps/frontend/src-tauri/target/release/bundle/msi/*.msi.zip
+            apps/frontend/src-tauri/target/release/bundle/msi/*.msi.zip.sig
+            apps/frontend/src-tauri/target/release/bundle/msi/latest.json

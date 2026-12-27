@@ -62,6 +62,8 @@ Draft Analysis → Insights flags damage skew, solo matchups, bot synergy, diffi
 
 With League running, enter champion select. Other players’ eligible intents appear with a HOVER badge. Analyze hovers defaults to Off: only locks affect scoring. Toggle it on and check that hovered roles and champions leave the suggested pool and return when cleared. Your own hover is ignored so it does not block recommendations. Verify live picks replace the manual view, bans are hidden from suggestions, and no UI action sends a pick to League. Leaving select should restore the manual board.
 
+Select an empty `PICK` card to filter by role. Click a locked champion or its role icon to inspect the pick and change its role locally. Hover a card to reveal Build and, in manual drafts only, × to remove. Grayscale artwork and a HOVER label distinguish tentative picks. Portraits stand in for missing splash art.
+
 The header gear opens Settings. Use the three-dot menu to select the build site or view keyboard shortcuts (`F1`). `Esc` dismisses the menu. The update date refers to the current patch dataset, not the application.
 
 Slint embeds Oswald and Open Sans from `apps/frontend/public/fonts/` at build time. Neither font needs to be installed on Windows. Include `native/FONT-LICENSE.txt` with distributed executables.

@@ -28,7 +28,7 @@ enum Message {
     Pickable(HashSet<String>),
     Loaded(Result<Data, String>),
     Icons(data::Portraits),
-    Splash(String, Option<image::RgbImage>),
+    Splash(String, bool, Option<image::RgbImage>),
 }
 #[derive(Clone)]
 struct Sender(mpsc::Sender<Message>, slint::Weak<DraftWindow>);
@@ -66,6 +66,11 @@ struct CachedScores {
     suggestions: std::cell::OnceCell<Vec<draft::Suggestion>>,
 }
 
+struct Splash {
+    hovering: bool,
+    image: Option<slint::Image>,
+}
+
 #[derive(Default)]
 struct Board {
     scores: Option<CachedScores>,
@@ -78,8 +83,8 @@ struct Board {
     teams: [Team; 2],
     icons: HashMap<String, Portrait>,
     displayed: [Team; 2],
-    art: HashMap<String, Option<slint::Image>>,
-    requests: Option<mpsc::Sender<String>>,
+    art: HashMap<String, Splash>,
+    requests: Option<mpsc::Sender<(String, bool)>>,
 }
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
@@ -406,7 +411,7 @@ impl Board {
                                 pick.art = self
                                     .art
                                     .get(&champ.id)
-                                    .and_then(Option::as_ref)
+                                    .and_then(|splash| splash.image.as_ref())
                                     .cloned()
                                     .unwrap_or_default();
                             }
@@ -503,19 +508,29 @@ impl Board {
             Some(Event::Lobby | Event::Draft { .. })
         ));
         if let (Some(data), Some(tx)) = (&self.data, &self.requests) {
-            let visible: Vec<_> = self
-                .displayed
-                .iter()
-                .flatten()
-                .flatten()
-                .filter_map(|k| data.current.champions.get(k).map(|c| &c.id))
-                .collect();
-            self.art.retain(|id, _| visible.contains(&id));
-            for id in visible {
-                self.art.entry(id.clone()).or_insert_with(|| {
-                    let _ = tx.send(id.clone());
-                    None
-                });
+            let mut visible = Vec::with_capacity(10);
+            for (side, team) in self.displayed.iter().enumerate() {
+                for key in team.iter().flatten() {
+                    if let Some(champ) = data.current.champions.get(key) {
+                        let hovering = matches!(&self.event, Some(Event::Draft { hovers, .. })
+                            if hovers[side].iter().flatten().any(|hover| hover == key));
+                        visible.push((&champ.id, hovering));
+                    }
+                }
+            }
+            self.art
+                .retain(|id, splash| visible.contains(&(id, splash.hovering)));
+            for (id, hovering) in visible {
+                if !self.art.contains_key(id) {
+                    let _ = tx.send((id.clone(), hovering));
+                    self.art.insert(
+                        id.clone(),
+                        Splash {
+                            hovering,
+                            image: None,
+                        },
+                    );
+                }
             }
         }
         self.sidebars(w);
@@ -693,14 +708,18 @@ impl Board {
                 w.set_failed(true);
                 w.set_notice(format!("Could not load draft data: {err}").into());
             }
-            Message::Splash(id, img) => {
-                if let (Some(slot), Some(img)) = (self.art.get_mut(&id), img) {
+            Message::Splash(id, hovering, img) => {
+                // A hover can lock while its grayscale thumbnail is still in flight.
+                if let (Some(slot), Some(img)) = (
+                    self.art.get_mut(&id).filter(|s| s.hovering == hovering),
+                    img,
+                ) {
                     let pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(
                         img.as_raw(),
                         img.width(),
                         img.height(),
                     );
-                    *slot = Some(slint::Image::from_rgb8(pixels));
+                    slot.image = Some(slint::Image::from_rgb8(pixels));
                     self.sidebars(w);
                 }
                 return;
@@ -754,7 +773,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = mpsc::channel();
     let sender = Sender(tx, window.as_weak());
     let art_sender = sender.clone();
-    let requests = data::splash_worker(move |id, img| art_sender.send(Message::Splash(id, img)));
+    let requests = data::splash_worker(move |id, hovering, img| {
+        art_sender.send(Message::Splash(id, hovering, img))
+    });
     let board = Rc::new(RefCell::new(Board {
         requests: Some(requests),
         ..Board::default()
@@ -945,9 +966,69 @@ mod tests {
         }
     }
 
+    fn click_at(w: &DraftWindow, screen: &MinimalSoftwareWindow, x: f32, y: f32) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        let draw = || {
+            platform::update_timers_and_animations();
+            screen.draw_if_needed(|renderer| {
+                renderer.render(&mut vec![Rgb8Pixel::default(); 980 * 635], 980);
+            });
+        };
+        draw();
+        w.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        draw();
+        w.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        w.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    #[test]
+    fn sidebar_actions_respect_live_locks() {
+        use std::cell::Cell;
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.set_ready(true);
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(980, 635));
+        w.set_rows(model(vec![Row::default(); 12]));
+        w.set_enemies(model(vec![Pick::default(); 5]));
+        let mut picks = vec![Pick::default(); 5];
+        picks[2] = Pick {
+            name: "Ahri".into(),
+            key: "103".into(),
+            role: "Mid".into(),
+            ..Default::default()
+        };
+        w.set_allies(model(picks));
+        let action = Rc::new(Cell::new(None));
+        let build = action.clone();
+        w.on_stats(move |enemy, slot| build.set(Some(("build", enemy, slot))));
+        let remove = action.clone();
+        w.on_remove(move |enemy, slot| remove.set(Some(("remove", enemy, slot))));
+        let click = |x, y| click_at(&w, &screen, x, y);
+        click(40., 222.);
+        assert_eq!(w.get_filter(), 0);
+        click(75., 410.);
+        assert_eq!(w.get_focus_key(), "103");
+        clear_filters(&w);
+        click(30., 437.);
+        assert_eq!(action.take(), Some(("build", false, 2)));
+        click(145., 384.);
+        assert_eq!(action.take(), Some(("remove", false, 2)));
+        assert!(!w.get_analysis());
+        w.set_live(true);
+        click(145., 384.);
+        assert_eq!(action.get(), None);
+        assert_eq!(w.get_focus_key(), "103");
+    }
+
     #[test]
     fn header_controls_at_minimum_size() {
-        use slint::platform::{PointerEventButton, WindowEvent};
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
         let w = DraftWindow::new().unwrap();
@@ -955,18 +1036,7 @@ mod tests {
         w.set_ready(true);
         w.show().unwrap();
         screen.set_size(PhysicalSize::new(980, 635));
-        let click = |x, y| {
-            platform::update_timers_and_animations();
-            screen.draw_if_needed(|renderer| {
-                renderer.render(&mut vec![Rgb8Pixel::default(); 980 * 635], 980);
-            });
-            let position = slint::LogicalPosition::new(x, y);
-            let button = PointerEventButton::Left;
-            w.window()
-                .dispatch_event(WindowEvent::PointerPressed { position, button });
-            w.window()
-                .dispatch_event(WindowEvent::PointerReleased { position, button });
-        };
+        let click = |x, y| click_at(&w, &screen, x, y);
         click(916., 30.);
         assert!(w.get_settings_open());
         click(310., 86.);
@@ -1182,9 +1252,15 @@ mod tests {
                 eprintln!("Missing optional art: {path}");
                 continue;
             }
-            board.art.insert(id.into(), None);
-            let art = data::thumbnail(&fs::read(path).unwrap()).unwrap();
-            board.receive(&w, Message::Splash(id.into(), Some(art)));
+            board.art.insert(
+                id.into(),
+                Splash {
+                    hovering: false,
+                    image: None,
+                },
+            );
+            let art = data::thumbnail(&fs::read(path).unwrap(), false).unwrap();
+            board.receive(&w, Message::Splash(id.into(), false, Some(art)));
         }
 
         let capture = |name: &str| {
@@ -1271,6 +1347,18 @@ mod tests {
         board.render(&w);
         capture("full");
         board.receive(&w, Message::League(live));
+        if let Ok(bytes) = fs::read("target/Thresh.jpg") {
+            let gray = data::thumbnail(&bytes, true).unwrap();
+            assert!(gray.pixels().all(|p| p[0] == p[1] && p[1] == p[2]));
+            board.art.insert(
+                "Thresh".into(),
+                Splash {
+                    hovering: true,
+                    image: None,
+                },
+            );
+            board.receive(&w, Message::Splash("Thresh".into(), true, Some(gray)));
+        }
         assert!(w.get_allies().row_data(4).unwrap().hovering);
         capture("live");
         board.prefs.unavailable = settings::Unavailable::InPlace;
@@ -1390,6 +1478,21 @@ mod tests {
         assert!(w.get_rows().iter().all(|r| r.key != "14"));
         assert!(w.get_allies().row_data(4).unwrap().hovering);
         assert!(board.teams[0][4].is_none());
+        let (tx, rx) = mpsc::channel();
+        board.requests = Some(tx);
+        board.render(&w);
+        assert!(rx.try_iter().any(|(id, hover)| id == "Thresh" && hover));
+        board.receive(
+            &w,
+            Message::Splash("Thresh".into(), false, Some(image::RgbImage::new(1, 1))),
+        );
+        assert!(board.art["Thresh"].image.is_none());
+        board.receive(
+            &w,
+            Message::Splash("Ahri".into(), true, Some(image::RgbImage::new(1, 1))),
+        );
+        assert!(board.art["Ahri"].image.is_none());
+        board.requests = None;
         let locked_rate = w.get_ally_rate();
         w.set_analyze_hovers(true);
         board.render(&w);
@@ -1400,12 +1503,23 @@ mod tests {
         assert_eq!(w.get_ally_rate(), locked_rate);
         for id in ["Ahri", "Zed", "Thresh"] {
             if let Ok(bytes) = std::fs::read(format!("target/{id}.jpg")) {
-                board.art.insert(id.into(), None);
+                let hovering = id == "Thresh";
+                board.art.insert(
+                    id.into(),
+                    Splash {
+                        hovering,
+                        image: None,
+                    },
+                );
                 board.receive(
                     &w,
-                    Message::Splash(id.into(), Some(data::thumbnail(&bytes).unwrap())),
+                    Message::Splash(
+                        id.into(),
+                        hovering,
+                        Some(data::thumbnail(&bytes, hovering).unwrap()),
+                    ),
                 );
-                assert!(board.art[id].is_some());
+                assert!(board.art[id].image.is_some());
             }
         }
         screen.request_redraw();

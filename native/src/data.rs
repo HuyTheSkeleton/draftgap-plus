@@ -48,21 +48,22 @@ fn save(path: &Path, bytes: &[u8]) {
     }
 }
 
-pub fn thumbnail(bytes: &[u8]) -> Option<image::RgbImage> {
+pub fn thumbnail(bytes: &[u8], hovering: bool) -> Option<image::RgbImage> {
     let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).ok()?;
-    Some(decoded.thumbnail(480, 300).into_rgb8())
+    let small = decoded.thumbnail(480, 300);
+    Some(if hovering { small.grayscale() } else { small }.into_rgb8())
 }
 
 // Decode off the UI thread. Only the visible lineup needs to stay in memory.
 pub fn splash_worker(
-    send: impl Fn(String, Option<image::RgbImage>) -> bool + Send + 'static,
-) -> std::sync::mpsc::Sender<String> {
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    send: impl Fn(String, bool, Option<image::RgbImage>) -> bool + Send + 'static,
+) -> std::sync::mpsc::Sender<(String, bool)> {
+    let (tx, rx) = std::sync::mpsc::channel::<(String, bool)>();
     std::thread::spawn(move || {
         let dir = cache().join("splash");
         let _ = fs::create_dir_all(&dir);
         let client = client().ok();
-        for id in rx {
+        for (id, hovering) in rx {
             let load = || {
                 if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
                     return None;
@@ -73,7 +74,7 @@ pub fn splash_worker(
                     &id
                 };
                 let path = dir.join(format!("{name}_0.jpg"));
-                if let Some(img) = fs::read(&path).ok().and_then(|b| thumbnail(&b)) {
+                if let Some(img) = fs::read(&path).ok().and_then(|b| thumbnail(&b, hovering)) {
                     return Some(img);
                 }
                 let url = format!(
@@ -89,12 +90,12 @@ pub fn splash_worker(
                     .ok()?
                     .bytes()
                     .ok()?;
-                let img = thumbnail(&bytes)?;
+                let img = thumbnail(&bytes, hovering)?;
                 save(&path, &bytes);
                 Some(img)
             };
             let image = load();
-            if !send(id, image) {
+            if !send(id, hovering, image) {
                 break;
             }
         }

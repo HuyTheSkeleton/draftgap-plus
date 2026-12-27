@@ -61,6 +61,7 @@ slint::slint! {
         in property <string> caption;
         in property <bool> active;
         in property <length> size: Theme.normal;
+        out property <bool> hovered: hit.has-hover;
         out property <color> ink: root.active ? Theme.text : hit.has-hover ? #d4d4d4 : Theme.muted;
         callback press();
         accessible-role: button;
@@ -132,6 +133,72 @@ slint::slint! {
             }
         }
     }
+    // Same 31×31 artwork as the frontend role components.
+    component RoleIcon inherits Image {
+        in property <int> slot;
+        source: slot == 0 ? @image-url("../roles/top.svg") : slot == 1 ? @image-url("../roles/jungle.svg")
+            : slot == 2 ? @image-url("../roles/mid.svg") : slot == 3 ? @image-url("../roles/bottom.svg")
+            : @image-url("../roles/support.svg");
+        image-fit: contain;
+    }
+    component ChampionCard inherits Rectangle {
+        in property <Pick> pick;
+        in property <int> slot;
+        in property <bool> live;
+        in property <bool> selected;
+        in property <color> accent;
+        callback choose();
+        callback inspect();
+        callback remove();
+        callback stats();
+        property <bool> filled: pick.key != "";
+        property <bool> show-actions: root.filled && (area.has-hover || build.hovered || remove-button.hovered);
+        min-height: 78px; vertical-stretch: 1; clip: true;
+        background: selected ? accent.with-alpha(0.15) : area.has-hover ? Theme.surface : Theme.primary;
+        if root.pick.art.width > 0 : Image {
+            source: root.pick.art;
+            // Cover at the original CSS background position: center 20%.
+            width: parent.width; height: max(parent.height, parent.width * self.source.height / self.source.width);
+            y: (parent.height - self.height) * 0.2; image-fit: cover;
+        }
+        if root.pick.art.width > 0 : Rectangle {
+            background: @linear-gradient(180deg, #191919cc 0%, #00000000 50%, #191919cc 100%);
+        }
+        if root.filled && root.pick.art.width == 0 && root.pick.icon.w > 0 : Avatar {
+            x: 8px; y: parent.height - self.height - 6px; width: 34px; height: 34px; icon: root.pick.icon;
+        }
+        Rectangle { y: 0px; height: 2px; background: root.selected ? root.accent : Theme.border; }
+        Label {
+            x: 8px; y: 4px; height: 34px; width: parent.width - (root.show-actions && !root.live ? 42px : 16px);
+            text: root.filled ? root.pick.name.to-uppercase() : "PICK " + (root.slot + 1);
+            font-size: parent.width < 190px ? 21px : 24px;
+        }
+        if root.filled || root.selected || area.has-hover : RoleIcon {
+            slot: root.slot; width: 38px; height: 38px; x: parent.width - self.width - 5px; y: parent.height - self.height - 2px;
+        }
+        if root.pick.hovering || root.pick.pinned || area.has-hover || root.show-actions || root.selected : Label {
+            x: 5px; y: parent.height - 32px; height: 22px; width: parent.width - 48px;
+            horizontal-alignment: right; font-size: Theme.small;
+            text: root.pick.hovering ? "HOVER" : root.pick.pinned ? "SET" : root.pick.role.to-uppercase();
+            color: root.pick.hovering ? Theme.gold : Theme.text;
+        }
+        area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { if root.filled && !root.pick.hovering { root.inspect(); } else { root.choose(); } }
+        }
+        build := FlatAction {
+            visible: root.filled; opacity: root.show-actions ? 1 : 0;
+            x: 6px; y: parent.height - 34px; width: 64px; height: 30px;
+            caption: "Build ↗"; size: Theme.small; active: true;
+            background: #141414e6; border-radius: 4px; press => { root.stats(); }
+        }
+        remove-button := FlatAction {
+            visible: root.filled && !root.live; opacity: root.show-actions ? 1 : 0;
+            x: parent.width - 34px; y: 5px; width: 30px; height: 30px;
+            caption: "×"; accessible-label: "Remove " + root.pick.name; size: 22px; active: true;
+            background: #141414e6; border-radius: 4px; press => { root.remove(); }
+        }
+    }
     component Sidebar inherits Rectangle {
         in property <DamageMix> mix;
         in property <[Pick]> picks;
@@ -147,45 +214,22 @@ slint::slint! {
         callback stats(int);
         background: Theme.panel;
         VerticalLayout {
-            spacing: 2px;
+            spacing: 0px;
             Rectangle {
                 height: 5px; background: root.mix.legend == "" ? root.accent : #ededf1;
                 Rectangle { x: 0px; width: parent.width * root.mix.physical; background: Theme.opponent; }
                 Rectangle { x: parent.width * root.mix.physical; width: parent.width * root.mix.magic; background: Theme.ally; }
             }
             VerticalLayout {
-                height: 113px; alignment: center; spacing: 3px;
-                Label { text: root.heading; font-size: 20px; font-weight: 600; horizontal-alignment: center; }
-                Label { text: root.rate; font-size: 31px; color: Theme.rating(root.winrate); horizontal-alignment: center; }
-                if root.mix.legend != "" : Label { text: root.mix.legend; font-size: 11px; color: #cccdd5; horizontal-alignment: center; }
+                height: 118px; alignment: center;
+                Label { text: root.heading; font-size: root.width < 195px ? 32px : 38px; height: 48px; horizontal-alignment: center; }
+                Label { text: root.rate; font-size: 40px; height: 48px; color: Theme.rating(root.winrate); horizontal-alignment: center; }
+                if root.mix.legend != "" : Label { text: root.mix.legend; font-size: 11px; height: 18px; color: #cccdd5; horizontal-alignment: center; }
             }
-            for p[i] in root.picks : Rectangle {
-                vertical-stretch: 1; min-height: 78px;
-                background: root.selected == i ? root.accent.with-alpha(0.13) : area.has-hover ? Theme.surface : Theme.primary;
-                if p.art.width > 0 : Image { width: parent.width; height: parent.height; source: p.art; image-fit: cover; opacity: p.hovering ? 0.48 : 1; }
-                if p.art.width > 0 : Rectangle { background: @linear-gradient(105deg, #090a0df2 0%, #090a0d80 50%, #090a0d22 100%); }
-                area := TouchArea { mouse-cursor: pointer; clicked => {
-                    if p.key != "" && !p.hovering {root.inspect(p.key);} else {root.choose(i);}
-                } }
-                VerticalLayout {
-                    alignment: center; spacing: 7px; padding-left: 12px; padding-right: 12px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Avatar { width: 35px; height: 35px; icon: p.icon;
-                            if p.name == "" : Label { text: "+"; font-size: 21px; horizontal-alignment: center; color: Theme.muted; }
-                        }
-                        VerticalLayout {
-                            Label { text: p.hovering ? p.role + " · HOVER" : p.pinned ? p.role + " · SET" : p.role; color: p.hovering ? Theme.gold : root.accent; font-size: 12px; font-weight: 600; }
-                            Label { text: p.name == "" ? "Open slot" : p.name.to-uppercase(); color: p.name == "" ? Theme.muted : #fafafa; font-weight: 600; }
-                        }
-                    }
-                    if p.name != "" : HorizontalLayout {
-                        spacing: 6px;
-                        if !p.hovering : Chip { caption: "Role"; press => {root.inspect(p.key);} }
-                        Chip { caption: "Build ↗"; press => { root.stats(i); } }
-                        if !root.live : Chip { width: 42px; caption: "×"; press => { root.remove(i); } }
-                    }
-                }
+            for p[i] in root.picks : ChampionCard {
+                pick: p; slot: i; live: root.live; selected: root.selected == i; accent: root.accent;
+                choose => { root.choose(i); } inspect => { root.inspect(p.key); }
+                remove => { root.remove(i); } stats => { root.stats(i); }
             }
         }
     }

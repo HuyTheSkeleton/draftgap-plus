@@ -1039,8 +1039,17 @@ mod tests {
         let click = |x, y| click_at(&w, &screen, x, y);
         click(916., 30.);
         assert!(w.get_settings_open());
+        click(745., 90.);
+        assert_eq!(w.get_risk(), 4);
+        assert!(w.get_settings_open() && !w.get_analysis());
+        click(766., 50.);
+        assert!(!w.get_settings_open());
         click(310., 86.);
         assert!(w.get_analysis() && !w.get_settings_open());
+        click(916., 30.);
+        click(45., 220.);
+        assert!(w.get_analysis() && !w.get_settings_open());
+        assert_eq!(w.get_filter(), -1);
         click(210., 86.);
         assert!(!w.get_analysis());
         click(958., 30.);
@@ -1130,6 +1139,12 @@ mod tests {
             });
         };
         platform::update_timers_and_animations();
+        setup_header(&w);
+        press(Key::F10.into());
+        press(Key::DownArrow.into());
+        press(Key::Return.into());
+        assert_eq!(w.get_provider(), SITES[1]);
+        assert!(!w.get_options_open());
         w.set_options_open(true);
         press(Key::DownArrow.into());
         assert_eq!(w.get_selected_row(), -1);
@@ -1148,6 +1163,41 @@ mod tests {
         ctrl("f".into());
         press("j".into());
         assert_eq!(w.get_query(), "j");
+        ctrl(",".into());
+        assert!(w.get_settings_open());
+        ctrl("1".into());
+        assert_eq!(w.get_filter(), 2);
+        press(Key::Tab.into());
+        press(Key::Tab.into());
+        press(Key::Return.into());
+        assert_eq!(w.get_risk(), 0);
+        w.set_roster(model(vec![
+            ui::PoolEntry::default(),
+            ui::PoolEntry {
+                key: "103".into(),
+                ..Default::default()
+            },
+        ]));
+        let pool_action = Rc::new(Cell::new(None));
+        let toggle = pool_action.clone();
+        w.on_favorite(move |key, role| toggle.set(Some((key, role))));
+        ctrl("k".into());
+        press("a".into());
+        press(Key::DownArrow.into());
+        press(Key::Return.into());
+        assert_eq!(pool_action.take(), Some(("103".into(), w.get_pool_role())));
+        assert_eq!(assignments.get(), 0);
+        assert_eq!(w.get_pool_search(), "a");
+        assert_eq!(w.get_query(), "j");
+        press(Key::F1.into());
+        press(Key::Escape.into());
+        assert!(w.get_settings_open() && !w.get_shortcuts_open());
+        press(Key::Escape.into());
+        assert!(w.get_settings_open() && w.get_pool_search().is_empty());
+        press(Key::Escape.into());
+        assert!(!w.get_settings_open());
+        press("k".into());
+        assert_eq!(w.get_query(), "k");
         press(Key::Return.into());
         assert_eq!(w.get_selected_row(), 0);
         assert_eq!(assignments.get(), 0);

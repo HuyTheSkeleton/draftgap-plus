@@ -40,6 +40,8 @@ The first build downloads dependencies from crates.io. Include the generated `na
 
 ## Role corrections and champion analysis
 
+**Pick guide** opens when you preview a recommendation or inspect a locked champion. It compares the selected team's estimated winrate with and without that pick in its current role, keeping other assignments fixed. Current pairings show the strongest measured benefits and risks, with adjusted effects and 30-day game counts. Possible partners and counters are separate: up to two per group, only for open roles, excluding bans and taken champions, using the weekly game threshold and at least 1 pp of adjusted pair impact. These are potential picks for either side, not a prediction of who will be picked or a check of other players' ownership. Early and late figures are relative to that champion's own role baseline.
+
 Click a locked champion in either sidebar (or its Role button) to inspect individual base strength, duos and matchups. Combined is the isolated effect of that champion and its interactions, measured against 50% in percentage points, not the team's win probability. Team insights are still about the entire composition. Choose Team view for the full table.
 
 Select a role to move the champion or swap it with another locked pick. During live select this only changes local calculations, never the League client. SET marks a corrected role. Reset roles clears corrections for the selected team, and leaving select clears both teams' corrections. Hovered champions cannot be pinned.

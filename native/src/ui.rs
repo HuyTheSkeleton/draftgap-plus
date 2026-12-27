@@ -143,8 +143,18 @@ slint::slint! {
             }
         }
     }
+    component ChampionSearch inherits LineEdit {
+        in property <int> focus-request;
+        changed focus-request => { self.focus(); self.select-all(); }
+    }
     export component DraftWindow inherits Window {
-        init => { Palette.color-scheme = ColorScheme.dark; }
+        init => { Palette.color-scheme = ColorScheme.dark; keys.focus(); }
+        forward-focus: keys;
+        in-out property <int> selected-row: -1;
+        property <int> search-request;
+        in-out property <bool> shortcuts-open;
+        changed analysis => { keys.focus(); }
+        changed settings-open => { keys.focus(); }
         title: "DraftGap+  •  Draft"; background: #101010;
         preferred-width: 1220px; preferred-height: 790px; min-width: 980px; min-height: 635px;
         in property <[Row]> rows;
@@ -191,14 +201,14 @@ slint::slint! {
             if !root.ready { return; }
             root.settings-open = false; root.analysis = true; root.opponent = enemy;
             root.filter = -1; root.query = ""; root.preview-key = ""; root.focus-key = key;
-            root.category = 0; root.refresh();
+            root.category = 5; root.refresh();
         }
         in-out property <string> preview-key;
         in-out property <int> preview-slot: -1;
         in-out property <int> category: 0;
         function show-preview(row: Row) {
             root.focus-key = ""; root.preview-key = row.key; root.preview-slot = row.slot;
-            root.analysis = true; root.category = 0; root.refresh();
+            root.analysis = true; root.category = 5; root.refresh();
         }
         in property <[Pick]> allies;
         in property <[Pick]> enemies;
@@ -226,6 +236,74 @@ slint::slint! {
             root.focus-key = ""; root.preview-key = ""; root.analysis = false; root.settings-open = false;
             root.opponent = enemy; root.filter = slot; root.query = ""; root.refresh();
         }
+        function navigate(event: KeyEvent) -> EventResult {
+            if root.analysis || root.settings-open || !root.ready || event.modifiers.shift { return reject; }
+            if event.text == Key.DownArrow || event.text == Key.UpArrow || event.text == "j" || event.text == "k" {
+                if root.rows.length > 0 {
+                    keys.focus();
+                    root.selected-row = root.selected-row < 0 ? 0 : clamp(root.selected-row + (event.text == Key.UpArrow || event.text == "k" ? -1 : 1), 0, root.rows.length - 1);
+                }
+            } else if event.text == Key.Return {
+                if !event.repeat && root.rows.length > 0 {
+                    keys.focus();
+                    if root.selected-row < 0 || root.selected-row >= root.rows.length { root.selected-row = 0; }
+                    else if root.live { root.show-preview(root.rows[root.selected-row]); }
+                    else { root.assign(root.rows[root.selected-row].key, root.rows[root.selected-row].slot); }
+                }
+            } else if event.text == Key.LeftArrow || event.text == "h" { root.select-side(false, -1); }
+            else if event.text == Key.RightArrow || event.text == "l" { root.select-side(true, -1); }
+            else { return reject; }
+            return accept;
+        }
+        function shortcut(event: KeyEvent) -> EventResult {
+            if event.modifiers.alt || event.modifiers.meta { return reject; }
+            if event.text == Key.F1 {
+                if !event.repeat { root.shortcuts-open = !root.shortcuts-open; keys.focus(); }
+                return accept;
+            }
+            if root.shortcuts-open {
+                if event.text == Key.Escape { root.shortcuts-open = false; }
+                return accept;
+            }
+            if event.text == Key.Escape {
+                if event.repeat { return accept; }
+                keys.focus();
+                if root.settings-open && root.pool-search != "" { root.pool-search = ""; }
+                else if root.settings-open { root.settings-open = false; }
+                else if root.analysis { root.analysis = false; root.focus-key = ""; root.preview-key = ""; }
+                else if root.query != "" { root.query = ""; }
+                else if root.selected-row >= 0 { root.selected-row = -1; }
+                else { root.filter = -1; }
+                root.refresh();
+                return accept;
+            }
+            if !event.modifiers.control || event.repeat { return reject; }
+            if !event.modifiers.shift && (event.text == "f" || event.text == "k") && (!root.analysis || root.settings-open) {
+                root.search-request += 1;
+                return accept;
+            }
+            if root.analysis || root.settings-open || !root.ready { return reject; }
+            if event.modifiers.shift {
+                if !root.live && (event.text == "R" || event.text == "r") { root.reset(); return accept; }
+                return reject;
+            }
+            if event.text == Key.Return && root.rows.length > 0 {
+                root.show-preview(root.rows[clamp(root.selected-row, 0, root.rows.length - 1)]);
+            } else if event.text == "d" && root.selected-row >= 0 && root.selected-row < root.rows.length {
+                root.favorite(root.rows[root.selected-row].key, root.rows[root.selected-row].slot);
+            } else if event.text == "0" || event.text == "1" || event.text == "2" || event.text == "3" || event.text == "4" || event.text == "5" {
+                root.filter = event.text.to-float() - 1;
+                root.refresh();
+            } else { return reject; }
+            return accept;
+        }
+        keys := FocusScope {
+            width: root.width; height: root.height;
+            capture-key-pressed(event) => { root.shortcut(event) }
+            key-pressed(event) => {
+                if !self.has-focus || event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
+                return root.navigate(event);
+            }
         VerticalLayout {
             x: 0px; y: 0px; width: root.width; height: root.height;
             Rectangle {
@@ -240,6 +318,7 @@ slint::slint! {
                         caption: root.analyze-hovers ? "Analyze hovers: On" : "Analyze hovers: Off";
                         press => {root.analyze-hovers = !root.analyze-hovers; root.preview-key = ""; root.save-settings();}
                     } }
+                    VerticalLayout { alignment: center; Chip { width: 80px; caption: "Keys · F1"; active: root.shortcuts-open; press => {root.shortcuts-open = !root.shortcuts-open; keys.focus();} } }
                     VerticalLayout { alignment: center; site := ComboBox { width: 133px; model: root.sites; current-index <=> root.site-index; selected(value) => {root.save-settings();} } }
                 }
             }
@@ -305,7 +384,7 @@ slint::slint! {
                                 caption: role; active: root.pool-role == i; press => {root.pool-role = i; root.refresh();}
                             }
                         }
-                        LineEdit { height: 32px; placeholder-text: "Search all champions…"; text <=> root.pool-search; edited => {root.refresh();} }
+                        ChampionSearch { focus-request: root.search-request; height: 32px; placeholder-text: "Search all champions…"; text <=> root.pool-search; edited => {root.refresh();} }
                         Rectangle { vertical-stretch: 1;
                             if root.roster.length == 0 : Label { text: root.ready ? "No champions match your search." : "Champion pool needs draft data."; horizontal-alignment: center; color: #aaaab5; }
                             ListView {
@@ -357,7 +436,8 @@ slint::slint! {
                             }
                         }
                         HorizontalLayout { spacing: 6px; height: 32px;
-                            for title[i] in ["Matchups", "Duos", "Champions", "Insights", "Scaling"] : Chip { caption: root.focus-key != "" && i == 2 ? "Base strength" : root.focus-key != "" && i == 3 ? "Team insights" : title; active: root.category == i; press => {root.category = i; root.refresh();} }
+                            if root.focus-key != "" || root.preview-key != "" : Chip { caption: "Pick guide"; active: root.category == 5; press => {root.category = 5; root.refresh();} }
+                            for title[i] in ["Matchups", "Duos", "Champions", "Insights", "Scaling"] : Chip { caption: root.focus-key != "" && i == 2 ? "Base strength" : (root.focus-key != "" || root.preview-key != "") && i == 3 ? "Team insights" : title; active: root.category == i; press => {root.category = i; root.refresh();} }
                         }
                         if root.category == 4 : Rectangle {
                             vertical-stretch: 1; background: #17171b; border-radius: 7px;
@@ -381,7 +461,7 @@ slint::slint! {
                                 Label { x: -81px; y: plot.height + 60px; height: 21px; width: 78px; text: "Opponent"; color: #ff8288; font-weight: 600; }
                             }
                         }
-                        if root.category == 3 : Rectangle {
+                        if root.category == 3 || root.category == 5 : Rectangle {
                             vertical-stretch: 1;
                             if root.insights.length == 0 : Label { horizontal-alignment: center; color: #aaaab3; text: "No notable trends yet. Add more picks to compare teams."; }
                             ListView {
@@ -424,14 +504,22 @@ slint::slint! {
                             }
                         }
                         Label { height: 42px; wrap: word-wrap; color: #ababba; font-size: 13px;
-                            text: root.category == 4 ? "50% is each team’s own baseline, not its chance to win. Gaps mean there isn’t enough data for that time window." : root.category == 3 ? "Green favors the selected team; red flags a risk. Estimates change as picks come in. pp = percentage points." : "Impact is measured against 50% in percentage points. Pair scores account for champion strength. Overall includes both teams.";
+                            text: root.category == 5 ? "Pair effects use 30-day data and aren’t additive. Possible picks show pair fit, not full draft scores. pp = percentage points." : root.category == 4 ? "50% is each team’s own baseline, not its chance to win. Gaps mean there isn’t enough data for that time window." : root.category == 3 ? "Green favors the selected team; red flags a risk. Estimates change as picks come in. pp = percentage points." : "Impact is measured against 50% in percentage points. Pair scores account for champion strength. Overall includes both teams.";
                         }
                     }
                     if !root.analysis && !root.settings-open : VerticalLayout {
                         spacing: 10px; vertical-stretch: 1;
                     HorizontalLayout {
                         spacing: 7px; height: 34px;
-                        LineEdit { text <=> root.query; placeholder-text: "Search champion…"; edited => {root.refresh();} }
+                        ChampionSearch {
+                            focus-request: root.search-request;
+                            text <=> root.query; placeholder-text: "Search champion…  Ctrl+F"; edited => {root.refresh();}
+                            key-pressed(event) => {
+                                if event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
+                                if event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Return { return root.navigate(event); }
+                                return reject;
+                            }
+                        }
                         if !root.opponent : Chip { width: 105px; caption: "★  My pool"; active: root.pool-only; accent: #ffce74; press => {root.pool-only = !root.pool-only; root.save-settings();} }
                         Chip { width: 72px; caption: "Ally"; active: !root.opponent; press => {root.select-side(false,-1);} }
                         Chip { width: 102px; caption: "Opponent"; active: root.opponent; accent: #ff8787; press => {root.select-side(true,-1);} }
@@ -463,10 +551,13 @@ slint::slint! {
                             if root.failed : Chip { caption: "Retry download"; press => {root.retry();} }
                         }
                         ListView {
+                            property <int> selection: root.selected-row;
+                            changed selection => { if self.selection >= 0 && self.selection < root.rows.length { self.ensure-row-visible(self.selection, ScrollBehavior.instant); } }
                             visible: root.rows.length > 0;
                             for row[i] in root.rows : Rectangle {
                                 opacity: row.unavailable ? 0.55 : 1;
-                                height: 46px; background: hit.has-hover ? #2a303b : mod(i,2)==0 ? #1c1c1f : #161618;
+                                height: 46px; background: root.selected-row == i ? #283c57 : hit.has-hover ? #2a303b : mod(i,2)==0 ? #1c1c1f : #161618;
+                                if root.selected-row == i : Rectangle { width: 3px; background: #9dbaff; }
                                 HorizontalLayout {
                                     padding-left: 9px; padding-right: 9px; spacing: 6px;
                                     Label { width: 26px; text: row.favorite ? "★" : "☆"; font-size: 19px; horizontal-alignment: center; color: row.favorite || star.has-hover ? #ffce74 : #90909c; }
@@ -497,14 +588,45 @@ slint::slint! {
                             }
                         }
                     }
-                    Label { height: 32px; text: root.ready ? root.hover-note == "" ? root.notice : root.hover-note : ""; color: #aaaab5; font-size: 13px; }
+                    Label { height: 32px; text: root.selected-row >= 0 ? (root.live ? "Enter: Preview" : "Enter: Pick · Ctrl+Enter: Preview") + " · Ctrl+D: Star · Esc: Back" : root.ready ? root.hover-note == "" ? root.notice : root.hover-note : ""; color: #aaaab5; font-size: 13px; }
                     }
                 }
                 Sidebar {
                     width: root.width / 6; heading: "OPPONENT"; rate: root.enemy-rate; accent: #ff8288;
                     picks: root.enemies; mix: root.enemy-mix; selected: root.opponent ? root.filter : -1; live: root.live;
                     inspect(key) => {root.inspect-pick(true,key);}
-                    choose(i) => { root.select-side(true,i); } remove(i) => {root.remove(true,i);} stats(i) => {root.stats(true,i);}
+                    choose(i) => { root.select-side(true,i); } remove(i) => { root.remove(true,i); } stats(i) => {root.stats(true,i);}
+                }
+            }
+        }
+        }
+        if root.shortcuts-open : Rectangle {
+            background: #00000099;
+            TouchArea { clicked => { root.shortcuts-open = false; } }
+            Rectangle {
+                width: 480px; height: 380px; background: #1b1b20; border-radius: 10px;
+                border-width: 1px; border-color: #40434c;
+                TouchArea {}
+                VerticalLayout {
+                    padding: 22px; spacing: 8px;
+                    HorizontalLayout {
+                        Label { text: "Keyboard shortcuts"; font-size: 19px; font-weight: 700; }
+                        Chip { caption: "Close · Esc"; width: 94px; press => {root.shortcuts-open = false;} }
+                    }
+                    for item in [
+                        {key: "Ctrl+F / Ctrl+K", action: "Search champions or pool"},
+                        {key: "Ctrl+1–5 / Ctrl+0", action: "Top through Support / All roles"},
+                        {key: "← →  /  H L", action: "Ally / Opponent outside search"},
+                        {key: "↑ ↓  /  K J", action: "Highlight a recommendation"},
+                        {key: "Enter", action: "Highlight first, then pick or preview live"},
+                        {key: "Ctrl+Enter", action: "Preview highlighted or first result"},
+                        {key: "Ctrl+D", action: "Toggle highlighted favorite"},
+                        {key: "Ctrl+Shift+R", action: "Reset manual draft"},
+                        {key: "Esc", action: "Clear search or go back"}
+                    ] : HorizontalLayout {
+                        Label { width: 148px; color: #9dbaff; font-weight: 600; text: item.key; }
+                        Label { text: item.action; }
+                    }
                 }
             }
         }

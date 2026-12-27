@@ -2,6 +2,8 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+mod guide;
+
 /// Champion keys in top, jungle, middle, bottom, support order.
 pub type Team = [Option<String>; 5];
 
@@ -233,6 +235,34 @@ struct Pick<'a> {
     champion_rating: f64,
 }
 
+impl<'a> Pick<'a> {
+    fn new(
+        current: &Dataset,
+        history: &'a Dataset,
+        key: &'a str,
+        role: usize,
+        scoring: Scoring,
+    ) -> Self {
+        let history = history.role(key, role);
+        let prior = history.map_or(0.5, |data| data.stats.rate());
+        Self {
+            key,
+            role,
+            history,
+            historical_rating: rating(prior),
+            champion_rating: if scoring.ignore_champion_winrates {
+                0.0
+            } else {
+                rating(
+                    current
+                        .stats(key, role)
+                        .adjusted_rate(prior, scoring.prior_games()),
+                )
+            },
+        }
+    }
+}
+
 fn picks<'a>(
     current: &Dataset,
     history: &'a Dataset,
@@ -242,24 +272,7 @@ fn picks<'a>(
     team.iter()
         .enumerate()
         .filter_map(|(role, slot)| {
-            let key = slot.as_deref()?;
-            let history = history.role(key, role);
-            let prior = history.map_or(0.5, |data| data.stats.rate());
-            Some(Pick {
-                key,
-                role,
-                history,
-                historical_rating: rating(prior),
-                champion_rating: if scoring.ignore_champion_winrates {
-                    0.0
-                } else {
-                    rating(
-                        current
-                            .stats(key, role)
-                            .adjusted_rate(prior, scoring.prior_games()),
-                    )
-                },
-            })
+            Some(Pick::new(current, history, slot.as_deref()?, role, scoring))
         })
         .collect()
 }

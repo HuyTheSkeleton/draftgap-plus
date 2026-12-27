@@ -198,6 +198,10 @@ impl Board {
         } else {
             w.set_preview_key(SharedString::new());
         }
+        let guide_role = focus.or_else(|| (!w.get_preview_key().is_empty()).then_some(slot));
+        if w.get_category() == 5 && guide_role.is_none() {
+            w.set_category(0);
+        }
         if w.get_category() == 4 {
             let (ally, opponent) = if w.get_opponent() {
                 (enemy, &trial)
@@ -229,14 +233,26 @@ impl Board {
             w.set_enemy_curve(curve(theirs));
             w.set_scale_span((span * 100.).round() as i32);
         }
-        if w.get_category() == 3 {
-            let items = self
-                .prefs
-                .scoring
-                .insights(&data.current, &data.history, &trial, enemy)
+        if matches!(w.get_category(), 3 | 5) {
+            let guide = w.get_category() == 5;
+            let items = if let Some(role) = guide_role.filter(|_| guide) {
+                self.prefs.scoring.pick_guide(
+                    &data.current,
+                    &data.history,
+                    &trial,
+                    enemy,
+                    role,
+                    bans,
+                )
+            } else {
+                self.prefs
+                    .scoring
+                    .insights(&data.current, &data.history, &trial, enemy)
+            };
+            let items = items
                 .into_iter()
                 .map(|item| {
-                    let title = if w.get_opponent() {
+                    let title = if !guide && w.get_opponent() {
                         if let Some(label) = item.title.strip_prefix("Ally ") {
                             format!("Opponent {label}")
                         } else if let Some(label) = item.title.strip_prefix("Enemy ") {
@@ -290,36 +306,42 @@ impl Board {
                         },
                     ));
                 });
-        let summary = focus
+        let team_rate = summary.overall;
+        let guide = w.get_category() == 5;
+        let individual = if guide { guide_role } else { focus };
+        let summary = individual
             .and_then(|slot| {
-                self.prefs
-                    .scoring
-                    .champion_summary(&data.current, &data.history, team, enemy, slot)
+                self.prefs.scoring.champion_summary(
+                    &data.current,
+                    &data.history,
+                    &trial,
+                    enemy,
+                    slot,
+                )
             })
             .unwrap_or(summary);
         rows.sort_by(|a, b| b.0.total_cmp(&a.0));
         w.set_details(model(rows.into_iter().map(|(_, row)| row).collect()));
+        let strength = if individual.is_some() {
+            "Base strength"
+        } else {
+            "Champions"
+        };
         w.set_metrics(model(vec![
             if self.prefs.scoring.ignore_champion_winrates {
                 Metric {
-                    title: "Champions".into(),
+                    title: strength.into(),
                     value: "Off".into(),
                     direction: 0,
                 }
             } else {
-                metric(
-                    if focus.is_some() {
-                        "Base strength"
-                    } else {
-                        "Champions"
-                    },
-                    summary.champions,
-                    false,
-                )
+                metric(strength, summary.champions, false)
             },
             metric("Duos", summary.duos, false),
             metric("Matchups", summary.matchups, false),
-            if focus.is_some() {
+            if guide {
+                metric("Team winrate", team_rate, true)
+            } else if focus.is_some() {
                 metric("Combined", summary.overall, false)
             } else {
                 metric("Overall", summary.overall, true)
@@ -607,6 +629,8 @@ impl Board {
             });
         }
         w.set_hover_note(SharedString::new());
+        // A live update or filter change can put a different champion at the same index.
+        w.set_selected_row(-1);
         w.set_rows(model(rows));
         w.set_notice(
             if w.get_live() {
@@ -905,6 +929,69 @@ mod tests {
         }
     }
 
+    #[test]
+    fn draft_shortcuts_respect_search_and_live_select() {
+        use slint::platform::{Key, WindowEvent};
+        use std::cell::Cell;
+
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.set_ready(true);
+        w.set_rows(model(vec![Row {
+            key: "103".into(),
+            slot: 2,
+            ..Default::default()
+        }]));
+        let assignments = Rc::new(Cell::new(0));
+        let count = assignments.clone();
+        w.on_assign(move |key, role| {
+            assert_eq!(key, "103");
+            assert_eq!(role, 2);
+            count.set(count.get() + 1);
+        });
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(1220, 790));
+        let press = |text: SharedString| {
+            w.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            w.window().dispatch_event(WindowEvent::KeyReleased { text });
+            platform::update_timers_and_animations();
+        };
+        let ctrl = |text: SharedString| {
+            w.window().dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Control.into(),
+            });
+            press(text);
+            w.window().dispatch_event(WindowEvent::KeyReleased {
+                text: Key::Control.into(),
+            });
+        };
+        platform::update_timers_and_animations();
+        press(Key::F1.into());
+        assert!(w.get_shortcuts_open());
+        press(Key::DownArrow.into());
+        assert_eq!(w.get_selected_row(), -1);
+        press(Key::Escape.into());
+        assert!(!w.get_shortcuts_open());
+        ctrl("3".into());
+        assert_eq!(w.get_filter(), 2);
+        ctrl("f".into());
+        press("j".into());
+        assert_eq!(w.get_query(), "j");
+        press(Key::Return.into());
+        assert_eq!(w.get_selected_row(), 0);
+        assert_eq!(assignments.get(), 0);
+        press(Key::Return.into());
+        assert_eq!(assignments.get(), 1);
+        w.set_live(true);
+        press(Key::Return.into());
+        assert_eq!(assignments.get(), 1);
+        assert_eq!(w.get_preview_key(), "103");
+        assert!(w.get_analysis());
+        assert_eq!(w.get_category(), 5);
+    }
+
     fn fixture_data() -> Data {
         let load = |name| {
             draft::Dataset::parse(&std::fs::read(format!("target/{name}.json")).unwrap()).unwrap()
@@ -1161,6 +1248,28 @@ mod tests {
         }));
         let rgb: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
         std::fs::write("target/analysis.rgb", rgb).unwrap();
+        w.set_category(5);
+        board.render(&w);
+        let guide = w.get_insights();
+        assert_eq!(
+            w.get_metrics().row_data(2).unwrap().value,
+            candidate.matchup.exact
+        );
+        assert_eq!(w.get_metrics().row_data(3).unwrap().value, candidate.rate);
+        let impact = guide.row_data(0).unwrap();
+        assert!(impact.title.contains(candidate.pick.name.as_str()));
+        assert!(impact.message.contains(candidate.rate.as_str()));
+        assert!(impact.message.contains(baseline.as_str()));
+        assert!(guide.iter().any(|card| card.message.contains("Ahri")));
+        assert!(guide.iter().any(|card| card.message.contains("Zed")));
+        assert_eq!(board.teams, original);
+        assert_eq!(w.get_ally_rate(), baseline);
+        screen.request_redraw();
+        assert!(screen.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 1220);
+        }));
+        let rgb: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        std::fs::write("target/pick-guide.rgb", rgb).unwrap();
         w.set_category(4);
         board.render(&w);
         assert_eq!(w.get_ally_curve().row_count(), 5);
@@ -1214,8 +1323,16 @@ mod tests {
         assert!(w.get_preview_key().is_empty());
         assert_eq!(w.get_details().row_count(), 0);
         assert_eq!(w.get_metrics().row_data(3).unwrap().value, baseline);
+        w.set_category(5);
+        board.render(&w);
+        assert_eq!(w.get_category(), 0);
         w.set_focus_key("238".into());
         w.set_opponent(true);
+        w.set_category(5);
+        board.render(&w);
+        let impact = w.get_insights().row_data(0).unwrap();
+        assert!(impact.title.contains("Zed"));
+        assert!(impact.message.contains(w.get_enemy_rate().as_str()));
         w.set_category(0);
         board.render(&w);
         assert_eq!(w.get_focus_role(), 2);

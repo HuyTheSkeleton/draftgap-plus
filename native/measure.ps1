@@ -18,6 +18,7 @@ function Get-TreeIds([int]$RootId) {
 foreach ($exe in $Executables) {
     $path = (Resolve-Path $exe).Path
     if (Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($path)) -ErrorAction SilentlyContinue) { throw "Close $exe first" }
+    $window = [IntPtr]::Zero
     $app = Start-Process -FilePath $path -PassThru
     try {
         Start-Sleep 20
@@ -46,6 +47,16 @@ foreach ($exe in $Executables) {
                 CorePercent=[math]::Round($percent,2)}
         }
     } finally {
-        if (!$app.HasExited) { [void]$app.CloseMainWindow() }
+        if (!$app.HasExited) {
+            # A minimized tray window is hidden, so CloseMainWindow may not find it.
+            if ($window -and [DraftGap.Window]::IsIconic($window)) {
+                [void][DraftGap.Window]::ShowWindowAsync($window, 9)
+                Start-Sleep -Milliseconds 300
+            }
+            $app.Refresh()
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(5000)) {
+                Write-Warning "Benchmark process $($app.Id) did not exit. Close it manually."
+            }
+        }
     }
 }

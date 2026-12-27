@@ -1,6 +1,12 @@
 use reqwest::{blocking::Client, redirect, Certificate, StatusCode};
 use serde::Deserialize;
-use std::{collections::HashSet, thread, time::Duration};
+use std::{
+    collections::HashSet,
+    thread,
+    time::{Duration, Instant},
+};
+
+mod events;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -17,38 +23,31 @@ pub enum Event {
 }
 
 /// Delivers the initial state and subsequent changes on a worker thread.
-/// Returning false from the callback stops polling.
+/// Returning false from the callback stops the worker.
 pub fn watch(send: impl Fn(Event) -> bool + Send + 'static) {
     thread::spawn(move || {
         let Ok(client) = client() else {
             send(Event::Offline);
             return;
         };
-        let mut connection = None;
         let mut previous = None;
-        loop {
-            if connection.is_none() {
-                connection = discover();
+        let mut publish = |event: &Event| {
+            if previous.as_ref() == Some(event) {
+                return true;
             }
-            let event = connection
-                .as_ref()
-                .and_then(|lcu| lcu.poll(&client))
-                .unwrap_or(Event::Offline);
-            let delay = match event {
-                Event::Offline => {
-                    connection = None;
-                    Duration::from_secs(5)
-                }
-                Event::Lobby => Duration::from_secs(1),
-                Event::Draft { .. } => Duration::from_millis(500),
-            };
-            if previous.as_ref() != Some(&event) {
-                if !send(event.clone()) {
+            previous = Some(event.clone());
+            send(event.clone())
+        };
+        loop {
+            if let Some(lcu) = discover() {
+                if !lcu.follow(&client, &mut publish) {
                     return;
                 }
-                previous = Some(event);
             }
-            thread::sleep(delay);
+            if !publish(&Event::Offline) {
+                return;
+            }
+            thread::sleep(Duration::from_secs(5));
         }
     });
 }
@@ -96,6 +95,41 @@ impl Connection {
             port: port?,
             token: token?,
         })
+    }
+
+    // Subscribe before taking a snapshot so picks during startup aren't missed.
+    // A broken socket alone must never clear the live board or role overrides.
+    fn follow(&self, client: &Client, publish: &mut impl FnMut(&Event) -> bool) -> bool {
+        let mut stream = events::subscribe(self);
+        let mut retry = Instant::now() + Duration::from_secs(30);
+        let mut current = self.poll(client);
+        while let Some(event) = current {
+            if !publish(&event) {
+                return false;
+            }
+            if let Some(socket) = &mut stream {
+                let (next, keep_stream) =
+                    events::reconcile(events::next(socket, &event), &event, || self.poll(client));
+                current = next;
+                if !keep_stream {
+                    stream = None;
+                    retry = Instant::now() + Duration::from_secs(30);
+                }
+            } else {
+                if matches!(event, Event::Lobby) && Instant::now() >= retry {
+                    stream = events::subscribe(self);
+                    retry = Instant::now() + Duration::from_secs(30);
+                } else {
+                    thread::sleep(if matches!(event, Event::Lobby) {
+                        Duration::from_secs(1)
+                    } else {
+                        Duration::from_millis(500)
+                    });
+                }
+                current = self.poll(client);
+            }
+        }
+        true
     }
 
     fn poll(&self, client: &Client) -> Option<Event> {
@@ -270,7 +304,10 @@ fn picks(
 }
 
 fn parse_session(bytes: &[u8]) -> Option<Event> {
-    let session: Session = serde_json::from_slice(bytes).ok()?;
+    Some(session_event(serde_json::from_slice(bytes).ok()?))
+}
+
+fn session_event(session: Session) -> Event {
     let mut bans: Vec<_> = session
         .actions
         .into_iter()
@@ -296,13 +333,13 @@ fn parse_session(bytes: &[u8]) -> Option<Event> {
     let local = session.local_player_cell_id;
     let (allies, ally_hovers, ours) = picks(session.my_team, local, &mut unavailable);
     let (enemies, enemy_hovers, theirs) = picks(session.their_team, local, &mut unavailable);
-    Some(Event::Draft {
+    Event::Draft {
         allies,
         enemies,
         hovers: [ally_hovers, enemy_hovers],
         fixed: [ours, theirs],
         bans: bans.into_iter().map(|id| id.to_string()).collect(),
-    })
+    }
 }
 
 const RIOT_GAMES_CERTIFICATE: &str = "-----BEGIN CERTIFICATE-----

@@ -2,13 +2,21 @@
 
 This standalone Rust/Slint preview is separate from the Tauri app. It supports manual drafts and read-only Windows League champion select (locked picks, bans and optional hover analysis). It defaults to medium risk and a 7,500 weekly game threshold. Application updates are not yet implemented.
 
+## Windows desktop
+
+Launching the native app again restores the existing window in your Windows session. Minimize sends it to the notification area; click the DG icon to restore it, or right-click for **Show DraftGap+** and **Exit**. If the tray icon cannot be created, minimize keeps the normal taskbar behavior. The window's **X** button exits the app rather than leaving it running.
+
+On exit the app saves the normal window bounds and maximized state in `%LOCALAPPDATA%\DraftGapPlus\window.json`. Delete that file while the app is closed to reset the window placement.
+
 ## Settings and champion pools
 
 Star a recommendation or open Settings to edit any champion's pool membership for each role. My pool limits ally suggestions to starred champion-role combinations. Favorites first pins them above other ally picks while keeping their original tiers. Neither option changes opponent recommendations, draft scoring, bans, or filled-role exclusions. Minimum games means the weekly estimate from the last 30 days, not the current patch game count. Lower risk puts more weight on prior expectations. Ignoring base winrates leaves matchup and duo effects active for both sides.
 
 Scoring, pool, hover analysis, and stats site preferences save automatically to `%LOCALAPPDATA%\DraftGapPlus\settings.json`, separate from the dataset cache and the original Tauri preferences. If the file cannot be read, the app uses defaults without overwriting it. Move the damaged file aside and restart to save again.
 
-The app downloads the public v5 patch and 30-day datasets from bucket.draftgap.com and portrait sheets and on-demand champion splash images from Riot Data Dragon. Art requests include the champion ID, not League credentials or summoner names. Files are cached in `%LOCALAPPDATA%\DraftGapPlus\native-v5`. Cached datasets are refreshed on launch after one hour, with fallback to saved copies if a refresh fails. League discovery uses Windows PowerShell and CIM; session requests go only to the local client.
+The app downloads the public v5 patch and 30-day datasets from bucket.draftgap.com and portrait sheets and on-demand champion splash images from Riot Data Dragon. Art requests include the champion ID, not League credentials or summoner names. Files are cached in `%LOCALAPPDATA%\DraftGapPlus\native-v5`. Cached datasets are refreshed on launch after one hour, with fallback to saved copies if a refresh fails. League discovery checks for the client process every five seconds while offline, using PowerShell and CIM to connect. Session requests go only to the local client.
+
+Live sync subscribes to champion-select session events over a read-only local WebSocket. After five quiet seconds in the lobby or two in champion select, it checks the current session over HTTPS. If the stream disconnects or misses a change, the app falls back to HTTPS polling (every second in the lobby, every 500 ms in select). It retries the subscription in the lobby after a 30-second cooldown.
 
 ## Run from the repository root
 

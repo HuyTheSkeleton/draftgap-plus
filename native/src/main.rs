@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 mod data;
+#[cfg(windows)]
+mod desktop;
 mod settings;
 mod ui;
 use data::Data;
@@ -662,7 +664,12 @@ fn clear_filters(w: &DraftWindow) {
     w.set_query(SharedString::new());
     w.set_opponent(false);
 }
-fn main() -> Result<(), slint::PlatformError> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    let Some(activation) = desktop::acquire()?
+    else {
+        return Ok(());
+    };
     let window = DraftWindow::new()?;
     window.set_sites(model(SITES.into_iter().map(SharedString::from).collect()));
     let (tx, rx) = mpsc::channel();
@@ -824,7 +831,11 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     sender.load();
     league::watch(move |event| sender.send(Message::League(event)));
-    window.run()
+    #[cfg(windows)]
+    desktop::run(&window, activation)?;
+    #[cfg(not(windows))]
+    window.run()?;
+    Ok(())
 }
 
 #[cfg(test)]

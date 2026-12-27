@@ -2,6 +2,7 @@ use draftgap_native::draft::Dataset;
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::{
+    cell::LazyCell,
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
@@ -62,7 +63,7 @@ pub fn splash_worker(
     std::thread::spawn(move || {
         let dir = cache().join("splash");
         let _ = fs::create_dir_all(&dir);
-        let client = client().ok();
+        let client = LazyCell::new(|| client().ok());
         for (id, hovering) in rx {
             let load = || {
                 if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -106,7 +107,7 @@ pub fn splash_worker(
 pub fn load() -> Result<Data, String> {
     let dir = cache();
     let _ = fs::create_dir_all(&dir);
-    let client = client()?;
+    let client = LazyCell::new(client);
     let mut cached = false;
     let mut read = |name: &str| {
         let path = dir.join(format!("{name}.json"));
@@ -133,7 +134,10 @@ pub fn load() -> Result<Data, String> {
             }
         }
         let url = format!("https://bucket.draftgap.com/datasets/v5/{name}.json");
-        download(&client, &url)
+        client
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|client| download(client, &url))
             .and_then(|bytes| {
                 let data = parse(&bytes)?;
                 save(&path, &bytes);
@@ -168,17 +172,21 @@ struct Entry {
 struct Roster {
     data: HashMap<String, Entry>,
 }
-pub type Portraits = HashMap<String, (PathBuf, Sprite)>;
+pub struct PortraitSheet {
+    pub pixels: slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    pub entries: Vec<(String, Sprite)>,
+}
+pub type Portraits = Vec<PortraitSheet>;
 
 pub fn portraits(version: &str) -> Option<Portraits> {
     let dir = cache().join(format!("patch-{version}"));
     fs::create_dir_all(&dir).ok()?;
-    let client = client().ok()?;
+    let client = LazyCell::new(|| client().ok());
     let fetch = |name: &str, remote: &str| {
         let path = dir.join(name);
         if !path.exists() {
             let bytes = download(
-                &client,
+                client.as_ref()?,
                 &format!("https://ddragon.leagueoflegends.com/cdn/{version}/{remote}"),
             )
             .ok()?;
@@ -194,8 +202,7 @@ pub fn read_portraits(fetch: impl Fn(&str, &str) -> Option<PathBuf>) -> Option<P
         &fs::read(fetch("champion.json", "data/en_US/champion.json")?).ok()?,
     )
     .ok()?;
-    let mut sheets = HashMap::new();
-    let mut portraits = HashMap::new();
+    let mut sheets: HashMap<String, Vec<_>> = HashMap::new();
     for (id, entry) in roster.data {
         let s = entry.image;
         if !s.sprite.ends_with(".png")
@@ -206,12 +213,22 @@ pub fn read_portraits(fetch: impl Fn(&str, &str) -> Option<PathBuf>) -> Option<P
         {
             continue;
         }
-        let sheet = sheets
-            .entry(s.sprite.clone())
-            .or_insert_with(|| fetch(&s.sprite, &format!("img/sprite/{}", s.sprite)));
-        if let Some(path) = sheet {
-            portraits.insert(id, (path.clone(), s));
-        }
+        sheets.entry(s.sprite.clone()).or_default().push((id, s));
     }
-    Some(portraits)
+    // Decode each sheet once on the loader thread. Only Image creation needs Slint's UI thread.
+    Some(
+        sheets
+            .into_iter()
+            .filter_map(|(name, entries)| {
+                let path = fetch(&name, &format!("img/sprite/{name}"))?;
+                let rgba = image::open(path).ok()?.into_rgba8();
+                let pixels = slint::SharedPixelBuffer::clone_from_slice(
+                    rgba.as_raw(),
+                    rgba.width(),
+                    rgba.height(),
+                );
+                Some(PortraitSheet { pixels, entries })
+            })
+            .collect(),
+    )
 }

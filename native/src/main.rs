@@ -76,6 +76,7 @@ struct Board {
     scores: Option<CachedScores>,
     prefs: settings::Settings,
     data: Option<Data>,
+    search_names: HashMap<String, String>,
     manual: [Team; 2],
     overrides: [Team; 2],
     event: Option<Event>,
@@ -582,11 +583,7 @@ impl Board {
                 .current
                 .champions
                 .iter()
-                .filter(|(_, c)| {
-                    query.is_empty()
-                        || normalize(&c.name).contains(&query)
-                        || normalize(&c.id).contains(&query)
-                })
+                .filter(|(key, _)| query.is_empty() || self.search_names[*key].contains(&query))
                 .map(|(key, c)| ui::PoolEntry {
                     key: key.as_str().into(),
                     name: c.name.as_str().into(),
@@ -612,15 +609,12 @@ impl Board {
         let mut rows: Vec<Row> = suggestions
             .iter()
             .filter(|s| {
-                let c = &data.current.champions[&s.key];
                 (role < 0 || role == s.role as i32)
                     && !bans.contains(&s.key)
                     && (w.get_opponent()
                         || !self.prefs.pool_only
                         || self.prefs.pool[s.role].contains(&s.key))
-                    && (query.is_empty()
-                        || normalize(&c.name).contains(&query)
-                        || normalize(&c.id).contains(&query))
+                    && (query.is_empty() || self.search_names[&s.key].contains(&query))
             })
             .filter_map(|s| {
                 let unavailable = pickable.is_some_and(|ids| !ids.contains(&s.key));
@@ -714,6 +708,16 @@ impl Board {
                     _ => SharedString::new(),
                 });
                 self.scores = None;
+                // Queries never contain spaces, so a match cannot span the name and Riot ID.
+                self.search_names = data
+                    .current
+                    .champions
+                    .iter()
+                    .map(|(key, c)| {
+                        let terms = format!("{} {}", normalize(&c.name), normalize(&c.id));
+                        (key.clone(), terms)
+                    })
+                    .collect();
                 self.data = Some(data);
             }
             Message::Loaded(Err(err)) => {
@@ -737,12 +741,9 @@ impl Board {
                 return;
             }
             Message::Icons(icons) => {
-                let mut sheets = HashMap::new();
-                for (id, (path, s)) in icons {
-                    let image = sheets
-                        .entry(path.clone())
-                        .or_insert_with(|| slint::Image::load_from_path(&path).ok());
-                    if let Some(sheet) = image {
+                for atlas in icons {
+                    let sheet = slint::Image::from_rgba8(atlas.pixels);
+                    for (id, s) in atlas.entries {
                         self.icons.insert(
                             id,
                             Portrait {
@@ -815,6 +816,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     w.set_ignore_winrates(preferences.scoring.ignore_champion_winrates);
     board.borrow_mut().prefs = preferences;
     board.borrow_mut().render(w);
+    let weak = window.as_weak();
+    let (saves, writer) = path
+        .map(|path| {
+            settings::save_worker(path, move |saved| {
+                let _ = weak.upgrade_in_event_loop(move |w| {
+                    w.set_save_error(if saved {
+                        SharedString::new()
+                    } else {
+                        "Cannot save settings. Changes are temporary.".into()
+                    });
+                });
+            })
+        })
+        .unzip();
     let state = board.clone();
     let weak = window.as_weak();
     window.on_save_settings(move || {
@@ -833,12 +848,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         prefs.scoring.risk = w.get_risk() as usize;
         prefs.scoring.min_games = w.get_min_games() as u32;
         prefs.scoring.ignore_champion_winrates = w.get_ignore_winrates();
-        if let Some(path) = &path {
-            w.set_save_error(if prefs.save(path).is_ok() {
-                SharedString::new()
-            } else {
-                "Cannot save settings. Changes are temporary.".into()
-            });
+        if let Some(tx) = &saves {
+            if tx.send(prefs.clone()).is_err() {
+                w.set_save_error("Cannot save settings. Changes are temporary.".into());
+            }
         } else if w.get_save_error().is_empty() {
             w.set_save_error("No local settings folder. Changes are temporary.".into());
         }
@@ -940,9 +953,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         };
         if let Ok(url) = build_url(&champ.id, ROLES[slot], &w.get_provider()) {
-            if webbrowser::open(&url).is_err() {
-                w.set_notice("Couldn't open your default browser.".into());
-            }
+            let weak = w.as_weak();
+            thread::spawn(move || {
+                if webbrowser::open(&url).is_err() {
+                    let _ = weak.upgrade_in_event_loop(|w| {
+                        w.set_notice("Couldn't open your default browser.".into());
+                    });
+                }
+            });
         }
     });
     sender.load();
@@ -952,10 +970,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         move |ids| pickable_sender.send(Message::Pickable(ids)),
     );
     #[cfg(windows)]
-    desktop::run(&window, activation)?;
+    let result = desktop::run(&window, activation);
     #[cfg(not(windows))]
-    window.run()?;
-    Ok(())
+    let result = window.run();
+    // Release the callback's sender before waiting for the final save.
+    window.on_save_settings(|| {});
+    if let Some(writer) = writer {
+        writer
+            .join()
+            .map_err(|_| "Settings writer stopped unexpectedly")?;
+    }
+    Ok(result?)
 }
 
 #[cfg(test)]
@@ -1651,6 +1676,11 @@ mod tests {
             board.receive(&w, Message::Icons(icons));
             assert!(board.icons.contains_key("Ahri"));
         }
+        for query in ["wukong", "Monkey King"] {
+            w.set_query(query.into());
+            board.render(&w);
+            assert!(w.get_rows().iter().any(|row| row.key == "62"));
+        }
         w.set_query("Ahri".into());
         w.set_filter(2);
         board.render(&w);
@@ -1684,6 +1714,17 @@ mod tests {
         board.render(&w);
         assert_eq!(w.get_pool_count(), 1);
         assert!(w.get_roster().iter().any(|c| c.key == "103" && c.favorite));
+        for (query, expected) in [("Kai'Sa", Some("145")), ("kongmonkey", None)] {
+            w.set_pool_search(query.into());
+            board.render(&w);
+            let roster = w.get_roster();
+            assert_eq!(roster.row_count(), usize::from(expected.is_some()));
+            if let Some(key) = expected {
+                assert_eq!(roster.row_data(0).unwrap().key, key);
+            }
+        }
+        w.set_pool_search(SharedString::new());
+        board.render(&w);
         let mut settings_pixels = vec![Rgb8Pixel::default(); 1220 * 790];
         assert!(screen.draw_if_needed(|renderer| {
             renderer.render(&mut settings_pixels, 1220);

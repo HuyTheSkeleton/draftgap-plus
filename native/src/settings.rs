@@ -4,6 +4,8 @@ use std::{
     collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
 };
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -85,9 +87,39 @@ impl Settings {
     }
 }
 
+// Serialize writes to the same temporary file. Closing the sender drains pending saves.
+pub fn save_worker(
+    path: PathBuf,
+    report: impl Fn(bool) + Send + 'static,
+) -> (mpsc::Sender<Settings>, thread::JoinHandle<()>) {
+    let (tx, rx) = mpsc::channel::<Settings>();
+    let worker = thread::spawn(move || {
+        while let Ok(first) = rx.recv() {
+            let latest = rx.try_iter().last().unwrap_or(first);
+            report(latest.save(&path).is_ok());
+        }
+    });
+    (tx, worker)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn closing_writer_persists_last_snapshot() {
+        let path =
+            std::env::temp_dir().join(format!("draftgap-writer-{}.json", std::process::id()));
+        let (tx, worker) = save_worker(path.clone(), |saved| assert!(saved));
+        let mut prefs = Settings::default();
+        tx.send(prefs.clone()).unwrap();
+        prefs.toggle("103", 2);
+        tx.send(prefs.clone()).unwrap();
+        drop(tx);
+        worker.join().unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), prefs);
+        fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn saves_role_specific_pool_and_preferences() {
         let path = std::env::temp_dir().join(format!(

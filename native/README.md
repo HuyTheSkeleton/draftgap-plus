@@ -64,4 +64,8 @@ With League running, enter champion select. Other players’ eligible intents ap
 
 ## Release boundary
 
-`src/updates.rs` only compares versions in proposed native metadata. It is not connected to a network endpoint. Keep the Tauri `latest.json` and signing workflow intact for installed clients. Before publishing a native release, implement verified signed packages, test upgrades and rollback, and validate the migration from a real Tauri installation.
+`src/updates.rs` separates version discovery from offline artifact verification. The verifier requires a trusted Ed25519 public key supplied independently of the manifest. No production key, network endpoint or installer is wired up.
+
+The JSON manifest uses `channel` (`native-windows-x86_64`), `version` (SemVer), `sha256` and `signature` (both standard padded Base64). Sign the UTF-8 bytes of `draftgap-update-v1\n{channel}\n{version}\n{sha256}` with LF separators and no trailing newline. Only strictly newer versions qualify; build metadata does not affect precedence.
+
+Keep the Tauri `latest.json` and signing workflow intact for installed clients. Before publishing a native release, implement verified signed packages, test upgrades and rollback, and validate the migration from a real Tauri installation.

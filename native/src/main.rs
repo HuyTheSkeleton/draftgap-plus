@@ -1026,7 +1026,11 @@ mod tests {
             times.push(start.elapsed());
         }
         times.sort();
-        eprintln!("Median for 120 search model refreshes: {:?}", times[3]);
+        eprintln!(
+            "Median batch of 120 search model refreshes: {:?} ({:?} per refresh on average)",
+            times[3],
+            times[3] / 120
+        );
     }
 
     #[test]
@@ -1087,6 +1091,129 @@ mod tests {
         board.receive(&w, Message::League(Event::Lobby));
         assert!(board.pickable.is_none());
         assert_eq!(ranked(), original);
+    }
+
+    #[test]
+    #[ignore = "exports offline PNGs using published datasets in native/target"]
+    fn visual_baseline() {
+        use std::{fs, path::Path, time::Instant};
+
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.set_sites(model(SITES.into_iter().map(SharedString::from).collect()));
+        w.set_windows_desktop(true);
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(1220, 790));
+        let mut board = Board::default();
+        let start = Instant::now();
+        board.receive(&w, Message::Loaded(Ok(fixture_data())));
+        eprintln!("Fixture read, parse and first model: {:?}", start.elapsed());
+        if let Some(icons) = data::read_portraits(|name, _| Some(Path::new("target").join(name))) {
+            board.receive(&w, Message::Icons(icons));
+        }
+        eprintln!("{}, {} portraits", w.get_patch(), board.icons.len());
+        for id in [
+            "Garen", "LeeSin", "Ahri", "Ashe", "Thresh", "Darius", "Vi", "Zed", "Jinx", "Leona",
+        ] {
+            let path = format!("target/{id}.jpg");
+            if !Path::new(&path).exists() {
+                eprintln!("Missing optional art: {path}");
+                continue;
+            }
+            board.art.insert(id.into(), None);
+            let art = data::thumbnail(&fs::read(path).unwrap()).unwrap();
+            board.receive(&w, Message::Splash(id.into(), Some(art)));
+        }
+
+        let capture = |name: &str| {
+            for (width, height) in [
+                (980, 635),
+                (1220, 790),
+                (1280, 720),
+                (1366, 768),
+                (1920, 1080),
+                (2560, 1440),
+            ] {
+                let dir = Path::new("target/visual/current").join(format!("{width}x{height}"));
+                fs::create_dir_all(&dir).unwrap();
+                screen.set_size(PhysicalSize::new(width, height));
+                let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+                let mut draw = || {
+                    screen.request_redraw();
+                    assert!(screen.draw_if_needed(|renderer| {
+                        renderer.render(&mut pixels, width as usize);
+                    }));
+                };
+
+                draw();
+                if (width, height) == (1220, 790) {
+                    let mut times = [std::time::Duration::ZERO; 7];
+                    for time in &mut times {
+                        let start = Instant::now();
+                        draw();
+                        *time = start.elapsed();
+                    }
+                    times.sort();
+                    eprintln!("{name} 1220x790 median full redraw: {:?}", times[3]);
+                }
+                let rgb: Vec<_> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+                image::save_buffer(
+                    dir.join(format!("{name}.png")),
+                    &rgb,
+                    width,
+                    height,
+                    image::ColorType::Rgb8,
+                )
+                .unwrap();
+            }
+        };
+        capture("empty");
+        w.set_filter(2);
+        w.set_query("Ahri".into());
+        board.render(&w);
+        assert_eq!(w.get_rows().row_data(0).unwrap().key, "103");
+        capture("search");
+        clear_filters(&w);
+        board.manual[0][2] = Some("103".into());
+        board.render(&w);
+        capture("ahri");
+        board.manual[1][2] = Some("238".into());
+        board.render(&w);
+        capture("matchup");
+        w.set_analysis(true);
+        board.render(&w);
+        capture("analysis");
+        w.set_analysis(false);
+        w.set_settings_open(true);
+        board.render(&w);
+        capture("settings");
+        w.set_settings_open(false);
+        let live = Event::Draft {
+            allies: board.manual[0].clone(),
+            enemies: board.manual[1].clone(),
+            hovers: [
+                [None, None, None, None, Some("412".into())],
+                Team::default(),
+            ],
+            fixed: [[true; 5]; 2],
+            bans: vec!["14".into()],
+        };
+        board.manual = [
+            ["86", "64", "103", "22", "412"],
+            ["122", "254", "238", "222", "89"],
+        ]
+        .map(|team| team.map(|key| Some(key.into())));
+        board.render(&w);
+        capture("full");
+        board.receive(&w, Message::League(live));
+        assert!(w.get_allies().row_data(4).unwrap().hovering);
+        capture("live");
+        board.prefs.unavailable = settings::Unavailable::InPlace;
+        let playable = w.get_rows().row_data(1).unwrap().key.to_string();
+        board.receive(&w, Message::Pickable(HashSet::from([playable])));
+        assert!(w.get_rows().iter().any(|row| row.unavailable));
+        capture("unavailable");
     }
 
     #[test]

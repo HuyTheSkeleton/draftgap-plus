@@ -1916,9 +1916,13 @@ mod tests {
         let w = DraftWindow::new().unwrap();
         setup_header(&w);
         w.set_windows_desktop(true);
+        let mut board = Board::default();
+        w.set_show_advanced_winrates(board.prefs.show_advanced_winrates);
         w.show().unwrap();
         screen.set_size(PhysicalSize::new(1220, 790));
-        let mut board = Board::default();
+        let output = std::env::var_os("DRAFTGAP_VISUAL_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| "target/visual/current".into());
         let start = Instant::now();
         board.receive(&w, Message::Loaded(Ok(fixture_data())));
         eprintln!("Fixture read, parse and first model: {:?}", start.elapsed());
@@ -1954,7 +1958,7 @@ mod tests {
                 (1920, 1080),
                 (2560, 1440),
             ] {
-                let dir = Path::new("target/visual/current").join(format!("{width}x{height}"));
+                let dir = output.join(format!("{width}x{height}"));
                 fs::create_dir_all(&dir).unwrap();
                 screen.set_size(PhysicalSize::new(width, height));
                 let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
@@ -1974,7 +1978,8 @@ mod tests {
                         });
                     draw();
                 }
-                advance(500);
+                // Allow the 2 s sidebar count-up to settle even at the first size.
+                advance(2100);
                 draw();
                 if (width, height) == (1220, 790) {
                     let mut times = [std::time::Duration::ZERO; 7];

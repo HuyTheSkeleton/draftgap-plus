@@ -969,8 +969,20 @@ mod tests {
         Model, PhysicalSize, Rgb8Pixel,
     };
 
+    thread_local! {
+        static CLOCK_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    fn advance(ms: u64) {
+        CLOCK_MS.with(|clock| clock.set(clock.get() + ms));
+        platform::update_timers_and_animations();
+    }
+
     struct Headless(Rc<MinimalSoftwareWindow>);
     impl platform::Platform for Headless {
+        fn duration_since_start(&self) -> std::time::Duration {
+            std::time::Duration::from_millis(CLOCK_MS.with(std::cell::Cell::get))
+        }
         fn create_window_adapter(
             &self,
         ) -> Result<Rc<dyn platform::WindowAdapter>, slint::PlatformError> {
@@ -996,6 +1008,75 @@ mod tests {
             .dispatch_event(WindowEvent::PointerPressed { position, button });
         w.window()
             .dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    #[test]
+    fn draft_feedback_animates_then_stops_redrawing() {
+        use slint::platform::{Key, WindowEvent};
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.set_ready(true);
+        w.set_rows(model(vec![Row::default(); 12]));
+        w.set_ally_rate("50.00%".into());
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(980, 635));
+        let mut pixels = vec![Rgb8Pixel::default(); 980 * 635];
+        let mut frame = |ms| {
+            advance(ms);
+            let drawn = screen.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, 980);
+            });
+            drawn.then(|| pixels.clone())
+        };
+        frame(0).unwrap();
+        screen.request_redraw();
+        let initial = frame(500).unwrap();
+        assert!(frame(500).is_none());
+
+        w.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(350., 212.),
+        });
+        frame(0).unwrap();
+        let hover = frame(60).unwrap();
+        let settled = frame(200).unwrap();
+        let row = 212 * 980 + 375;
+        assert_ne!(initial[row], hover[row]);
+        assert_ne!(hover[row], settled[row]);
+        // Slint can queue a final repaint while resolving the last animation frame.
+        frame(16);
+        assert!(!w.window().has_active_animations());
+        assert!(frame(500).is_none());
+
+        for key in [Key::DownArrow, Key::DownArrow] {
+            w.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+            w.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        }
+        assert_eq!(w.get_selected_row(), 1);
+        frame(0).unwrap();
+        let selected = frame(200).unwrap();
+        let second = row + 46 * 980;
+        assert_ne!(selected[second], initial[second]);
+        frame(16);
+        assert!(!w.window().has_active_animations());
+        assert!(frame(500).is_none());
+
+        w.set_ally_winrate(0.5612);
+        w.set_ally_rate("56.12%".into());
+        frame(0).unwrap();
+        let midway = frame(100).unwrap();
+        let header = 115 * 980..165 * 980;
+        assert!(midway[header.clone()] != initial[header.clone()]);
+        w.set_ally_winrate(0.5);
+        w.set_ally_rate("50.00%".into());
+        frame(0).unwrap();
+        let restored = frame(500).unwrap();
+        assert!(restored[header.clone()] == initial[header]);
+        let repaints = [16, 16, 16, 16, 500, 1_000, 5_000].map(|ms| frame(ms).is_some());
+        assert!(!w.window().has_active_animations());
+        assert_eq!(&repaints[3..], &[false; 4], "{repaints:?}");
     }
 
     #[test]
@@ -1421,6 +1502,16 @@ mod tests {
                     }));
                 };
 
+                // Resolve bindings first, then capture and benchmark only the settled frame.
+                draw();
+                if name == "hover" {
+                    w.window()
+                        .dispatch_event(platform::WindowEvent::PointerMoved {
+                            position: slint::LogicalPosition::new(width as f32 / 2., 212.),
+                        });
+                    draw();
+                }
+                advance(500);
                 draw();
                 if (width, height) == (1220, 790) {
                     let mut times = [std::time::Duration::ZERO; 7];
@@ -1433,6 +1524,10 @@ mod tests {
                     eprintln!("{name} 1220x790 median full redraw: {:?}", times[3]);
                 }
                 let rgb: Vec<_> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+                if name == "hover" {
+                    w.window()
+                        .dispatch_event(platform::WindowEvent::PointerExited);
+                }
                 image::save_buffer(
                     dir.join(format!("{name}.png")),
                     &rgb,
@@ -1456,6 +1551,10 @@ mod tests {
         board.manual[1][2] = Some("238".into());
         board.render(&w);
         capture("matchup");
+        capture("hover");
+        w.set_selected_row(0);
+        capture("selection");
+        w.set_selected_row(-1);
         w.set_options_open(true);
         capture("options");
         w.set_options_open(false);

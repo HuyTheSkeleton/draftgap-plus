@@ -10,6 +10,8 @@ slint::slint! {
         out property <length> normal: 16px;
         out property <length> small: 14px;
         out property <length> heading: 18px;
+        out property <duration> feedback: 150ms;
+        out property <duration> count-up: 320ms;
         out property <color> background: #171717;
         out property <color> primary: #191919;
         out property <color> panel: #141414;
@@ -54,6 +56,7 @@ slint::slint! {
         out property <bool> hovered: hit.has-hover;
         height: 32px; min-width: 42px; border-radius: 5px;
         background: active ? accent.with-alpha(0.16) : hit.has-hover ? Theme.border : Theme.surface;
+        animate background, border-color { duration: Theme.feedback; easing: ease-out; }
         border-width: 1px; border-color: active ? accent.with-alpha(0.6) : Theme.border;
         Label { text: root.caption; horizontal-alignment: center; font-size: Theme.small; color: root.active ? root.accent : Theme.text; }
         hit := TouchArea { mouse-cursor: pointer; clicked => { root.press(); } }
@@ -92,6 +95,7 @@ slint::slint! {
         in property <length> size: Theme.normal;
         out property <bool> hovered: hit.has-hover;
         out property <color> ink: root.active ? Theme.text : hit.has-hover ? #d4d4d4 : Theme.muted;
+        animate ink, background { duration: Theme.feedback; easing: ease-out; }
         callback press();
         accessible-role: button;
         accessible-label: caption;
@@ -201,8 +205,10 @@ slint::slint! {
         in property <bool> show-delta;
         spacing: 6px;
         Label { width: 34px; horizontal-alignment: center; font-size: 20px;
-            text: root.header ? "" : root.entry.favorite ? "★" : root.reveal ? "☆" : "";
+            text: root.header ? "" : root.entry.favorite ? "★" : "☆";
+            opacity: root.entry.favorite || root.reveal ? 1 : 0;
             color: root.entry.favorite || root.star-hover ? Theme.gold : Theme.muted;
+            animate opacity, color { duration: Theme.feedback; easing: ease-out; }
         }
         Label { width: 32px; horizontal-alignment: center; text: root.header ? "TIER" : root.entry.tier;
             font-size: root.header ? Theme.small : Theme.heading; font-weight: root.header ? 500 : 800;
@@ -241,7 +247,8 @@ slint::slint! {
         property <bool> filled: pick.key != "";
         property <bool> show-actions: root.filled && (area.has-hover || build.hovered || remove-button.hovered);
         min-height: 78px; vertical-stretch: 1; clip: true;
-        background: selected ? accent.with-alpha(0.15) : area.has-hover ? Theme.surface : Theme.primary;
+        background: selected ? accent.with-alpha(0.15) : area.has-hover || root.show-actions ? Theme.surface : Theme.primary;
+        animate background { duration: Theme.feedback; easing: ease-in-out; }
         if root.pick.art.width > 0 : Image {
             source: root.pick.art;
             // Cover at the original CSS background position: center 20%.
@@ -254,7 +261,9 @@ slint::slint! {
         if root.filled && root.pick.art.width == 0 && root.pick.icon.w > 0 : Avatar {
             x: 8px; y: parent.height - self.height - 6px; width: 34px; height: 34px; icon: root.pick.icon;
         }
-        Rectangle { y: 0px; height: 2px; background: root.selected ? root.accent : Theme.border; }
+        Rectangle { y: 0px; height: 2px; background: root.selected ? root.accent : Theme.border;
+            animate background { duration: Theme.feedback; easing: ease-out; }
+        }
         Label {
             x: 8px; y: 4px; height: 34px; width: parent.width - (root.show-actions && !root.live ? 42px : 16px);
             text: root.filled ? root.pick.name.to-uppercase() : "PICK " + (root.slot + 1);
@@ -275,12 +284,14 @@ slint::slint! {
         }
         build := FlatAction {
             visible: root.filled; opacity: root.show-actions ? 1 : 0;
+            animate opacity { duration: Theme.feedback; easing: ease-out; }
             x: 6px; y: parent.height - 34px; width: 64px; height: 30px;
             caption: "Build ↗"; size: Theme.small; active: true;
             background: #141414e6; border-radius: 4px; press => { root.stats(); }
         }
         remove-button := FlatAction {
             visible: root.filled && !root.live; opacity: root.show-actions ? 1 : 0;
+            animate opacity { duration: Theme.feedback; easing: ease-out; }
             x: parent.width - 34px; y: 5px; width: 30px; height: 30px;
             caption: "×"; accessible-label: "Remove " + root.pick.name; size: 22px; active: true;
             background: #141414e6; border-radius: 4px; press => { root.remove(); }
@@ -292,6 +303,12 @@ slint::slint! {
         in property <string> heading;
         in property <string> rate;
         in property <float> winrate;
+        property <float> displayed: root.winrate;
+        animate displayed { duration: Theme.count-up; easing: ease-out; }
+        pure function intermediate-rate(value: float) -> string {
+            let hundredths = round(value * 10000);
+            return floor(hundredths / 100) + "." + (mod(hundredths, 100) < 10 ? "0" : "") + mod(hundredths, 100) + "%";
+        }
         in property <color> accent;
         in property <int> selected;
         in property <bool> live;
@@ -310,7 +327,12 @@ slint::slint! {
             VerticalLayout {
                 height: 118px; alignment: center;
                 Label { text: root.heading; font-size: root.width < 195px ? 32px : 38px; height: 48px; horizontal-alignment: center; }
-                Label { text: root.rate; font-size: 40px; height: 48px; color: Theme.rating(root.winrate); horizontal-alignment: center; }
+                Label {
+                    // Keep the exact Rust-formatted result at rest, including the loading placeholder.
+                    text: root.displayed == root.winrate || root.rate == "—" ? root.rate : root.intermediate-rate(root.displayed);
+                    font-size: 40px; height: 48px; color: Theme.rating(root.winrate); horizontal-alignment: center;
+                    animate color { duration: Theme.count-up; easing: ease-out; }
+                }
                 if root.mix.legend != "" : Label { text: root.mix.legend; font-size: 11px; height: 18px; color: #cccdd5; horizontal-alignment: center; }
             }
             for p[i] in root.picks : ChampionCard {
@@ -730,6 +752,7 @@ slint::slint! {
                                 visible: root.details.length > 0;
                                 for line[i] in root.details : Rectangle {
                                     height: 48px; background: hover.has-hover ? Theme.surface : mod(i,2) == 0 ? Theme.primary : Theme.background;
+                                    animate background { duration: Theme.feedback; easing: ease-out; }
                                     AnalysisColumns { x: 0px; width: table-body.width - 14px; category: root.category; opponent: root.opponent; detail: line; }
                                     hover := TouchArea {}
                                 }
@@ -759,7 +782,9 @@ slint::slint! {
                             caption: i == 0 ? "ALL" : ""; accessible-label: title;
                             active: root.filter == i - 1;
                             background: self.active ? Theme.border : self.hovered ? Theme.surface : transparent;
-                            if i > 0 : RoleIcon { slot: i - 1; width: 26px; height: 26px; opacity: parent.active || parent.hovered ? 1 : 0.6; }
+                            if i > 0 : RoleIcon { slot: i - 1; width: 26px; height: 26px; opacity: parent.active || parent.hovered ? 1 : 0.6;
+                                animate opacity { duration: Theme.feedback; easing: ease-out; }
+                            }
                             press => {root.filter = i - 1; root.refresh();}
                         }
                         if !root.opponent : Chip { width: 84px; caption: "★  My pool"; active: root.pool-only; accent: Theme.gold; press => {root.pool-only = !root.pool-only; root.save-settings();} }
@@ -790,6 +815,7 @@ slint::slint! {
                                 property <color> accent: root.opponent ? Theme.opponent : Theme.ally;
                                 opacity: row.unavailable ? 0.55 : 1;
                                 height: 46px; background: selected ? accent.with-alpha(0.2) : hovered ? Theme.surface : mod(i,2)==0 ? Theme.primary : Theme.background;
+                                animate background { duration: Theme.feedback; easing: ease-out; }
                                 if selected : Rectangle { x: 0px; width: 3px; background: parent.accent; }
                                 DraftColumns { x: 0px; width: headings.width; entry: row;
                                     reveal: parent.selected || parent.hovered; star-hover: star.has-hover;
@@ -908,6 +934,7 @@ slint::slint! {
                             property <int> selection;
                             for entry[i] in root.roster : Rectangle {
                                 height: 42px; background: pool-input.has-focus && pool-list.selection == i ? Theme.ally.with-alpha(0.2) : toggle.has-hover ? Theme.surface : mod(i,2) == 0 ? Theme.primary : Theme.background;
+                                animate background { duration: Theme.feedback; easing: ease-out; }
                                 HorizontalLayout { padding-left: 12px; padding-right: 15px; spacing: 10px;
                                     VerticalLayout { alignment: center; Avatar { width: 30px; height: 30px; icon: entry.icon; } }
                                     Label { text: entry.name.to-uppercase(); }

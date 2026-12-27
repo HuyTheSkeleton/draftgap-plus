@@ -14,11 +14,18 @@ use draftgap_native::{
     stats::{build_url, ROLES, SITES},
 };
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::mpsc, thread};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::mpsc,
+    thread,
+};
 use ui::{DamageMix, Detail, DraftWindow, Metric, Pick, Portrait, Row};
 
 enum Message {
     League(Event),
+    Pickable(HashSet<String>),
     Loaded(Result<Data, String>),
     Icons(data::Portraits),
     Splash(String, Option<image::RgbImage>),
@@ -67,6 +74,7 @@ struct Board {
     manual: [Team; 2],
     overrides: [Team; 2],
     event: Option<Event>,
+    pickable: Option<HashSet<String>>,
     teams: [Team; 2],
     icons: HashMap<String, Portrait>,
     displayed: [Team; 2],
@@ -552,6 +560,7 @@ impl Board {
         let suggestions = scores
             .suggestions
             .get_or_init(|| scoring.suggestions(&data.current, &data.history, team, enemy));
+        let pickable = self.pickable.as_ref().filter(|_| i == 0 && w.get_live());
         let mut rows: Vec<Row> = suggestions
             .iter()
             .filter(|s| {
@@ -565,40 +574,68 @@ impl Board {
                         || normalize(&c.name).contains(&query)
                         || normalize(&c.id).contains(&query))
             })
-            .map(|s| Row {
-                duo: self.interaction(s.duo, team),
-                matchup: self.interaction(s.matchup, enemy),
-                favorite: self.prefs.pool[s.role].contains(&s.key),
-                pick: self.pick(Some(&s.key), s.role),
-                key: s.key.as_str().into(),
-                slot: s.role as i32,
-                tier: s.tier.into(),
-                games: format!("{:.0}", s.games).into(),
-                delta: format!("{:+.2}%", 100. * (s.winrate - baseline)).into(),
-                positive: s.winrate >= baseline,
-                rate: percent(s.winrate),
+            .filter_map(|s| {
+                let unavailable = pickable.is_some_and(|ids| !ids.contains(&s.key));
+                if unavailable && self.prefs.unavailable == settings::Unavailable::Hidden {
+                    return None;
+                }
+                Some(Row {
+                    unavailable,
+                    duo: self.interaction(s.duo, team),
+                    matchup: self.interaction(s.matchup, enemy),
+                    favorite: self.prefs.pool[s.role].contains(&s.key),
+                    pick: self.pick(Some(&s.key), s.role),
+                    key: s.key.as_str().into(),
+                    slot: s.role as i32,
+                    tier: s.tier.into(),
+                    games: format!("{:.0}", s.games).into(),
+                    delta: format!("{:+.2}%", 100. * (s.winrate - baseline)).into(),
+                    positive: s.winrate >= baseline,
+                    rate: percent(s.winrate),
+                })
             })
             .collect();
-        if !w.get_opponent() && self.prefs.favorites_first {
-            rows.sort_by_key(|row| !row.favorite);
+        let playable_first =
+            pickable.is_some() && self.prefs.unavailable == settings::Unavailable::Bottom;
+        let favorites_first = i == 0 && self.prefs.favorites_first;
+        if playable_first || favorites_first {
+            rows.sort_by_key(|row| {
+                (
+                    playable_first && row.unavailable,
+                    favorites_first && !row.favorite,
+                )
+            });
         }
         w.set_hover_note(SharedString::new());
         w.set_rows(model(rows));
         w.set_notice(
             if w.get_live() {
-                format!(
-                    "Live · {} bans · Click a locked pick to inspect or correct its role · Read only",
-                    bans.len()
-                )
+                let status = match (i, pickable, self.prefs.unavailable) {
+                    (1, _, _) => "Opponent picks",
+                    (_, None, _) => "Pickable list unavailable · Showing all eligible picks",
+                    (_, Some(_), settings::Unavailable::Hidden) => "Playable only",
+                    (_, Some(_), _) => "Dimmed champions are not pickable",
+                };
+                format!("Live · {} bans · {status} · Read only", bans.len())
             } else {
-                "Click a row to pick · Click a champion to inspect or swap roles · × removes a pick".into()
+                "Click a row to pick · Click a champion to inspect or swap roles · × removes a pick"
+                    .into()
             }
             .into(),
         );
     }
     fn receive(&mut self, w: &DraftWindow, msg: Message) {
         match msg {
+            Message::Pickable(ids) => {
+                if !w.get_live() || ids.is_empty() {
+                    return;
+                }
+                self.pickable = Some(ids);
+            }
             Message::League(event) => {
+                if !matches!(event, Event::Draft { .. }) {
+                    self.pickable = None;
+                }
                 #[cfg(windows)]
                 desktop::sync_game(w, self.event.as_ref(), &event);
                 if w.get_live() != matches!(event, Event::Draft { .. }) {
@@ -698,6 +735,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     w.set_auto_minimize(preferences.auto_minimize);
     w.set_site_index(preferences.site_index() as i32);
     w.set_pool_only(preferences.pool_only);
+    w.set_unavailable_mode(preferences.unavailable as i32);
     w.set_favorites_first(preferences.favorites_first);
     w.set_risk(preferences.scoring.risk as i32);
     w.set_min_games(preferences.scoring.min_games as i32);
@@ -717,6 +755,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or(&SITES[0])
             .to_string();
         prefs.pool_only = w.get_pool_only();
+        prefs.unavailable = settings::Unavailable::from_index(w.get_unavailable_mode());
         prefs.favorites_first = w.get_favorites_first();
         prefs.scoring.risk = w.get_risk() as usize;
         prefs.scoring.min_games = w.get_min_games() as u32;
@@ -834,7 +873,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     sender.load();
-    league::watch(move |event| sender.send(Message::League(event)));
+    let pickable_sender = sender.clone();
+    league::watch(
+        move |event| sender.send(Message::League(event)),
+        move |ids| pickable_sender.send(Message::Pickable(ids)),
+    );
     #[cfg(windows)]
     desktop::run(&window, activation)?;
     #[cfg(not(windows))]
@@ -897,6 +940,66 @@ mod tests {
         }
         times.sort();
         eprintln!("Median for 120 search model refreshes: {:?}", times[3]);
+    }
+
+    #[test]
+    #[ignore = "requires published datasets in native/target"]
+    fn live_availability_filters_only_ranked_ally_rows() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        let mut board = Board::default();
+        board.receive(&w, Message::Loaded(Ok(fixture_data())));
+        let ranked = || {
+            w.get_rows()
+                .iter()
+                .map(|r| (r.key, r.slot, r.rate, r.tier))
+                .collect::<Vec<_>>()
+        };
+        let original = ranked();
+        board.receive(
+            &w,
+            Message::League(Event::Draft {
+                allies: Team::default(),
+                enemies: Team::default(),
+                hovers: Default::default(),
+                fixed: [[false; 5]; 2],
+                bans: vec![],
+            }),
+        );
+        let first = &original[0];
+        let playable = original.iter().find(|row| row.0 != first.0).unwrap();
+        board.prefs.unavailable = settings::Unavailable::Hidden;
+        board.receive(&w, Message::Pickable(HashSet::new()));
+        assert_eq!(ranked(), original);
+        board.receive(
+            &w,
+            Message::Pickable(HashSet::from([playable.0.to_string()])),
+        );
+        let expected: Vec<_> = original
+            .iter()
+            .filter(|row| row.0 == playable.0)
+            .cloned()
+            .collect();
+        assert_eq!(ranked(), expected);
+        board.prefs.unavailable = settings::Unavailable::InPlace;
+        board.render(&w);
+        assert_eq!(ranked(), original);
+        assert!(w.get_rows().row_data(0).unwrap().unavailable);
+        board.prefs.toggle(&first.0, first.1 as usize);
+        board.prefs.favorites_first = true;
+        board.prefs.unavailable = settings::Unavailable::Bottom;
+        board.render(&w);
+        assert_eq!(&ranked()[..expected.len()], expected.as_slice());
+        assert_eq!(ranked()[expected.len()], *first);
+        w.set_opponent(true);
+        board.render(&w);
+        assert_eq!(ranked(), original);
+        assert!(w.get_rows().iter().all(|row| !row.unavailable));
+        board.prefs = Default::default();
+        board.receive(&w, Message::League(Event::Lobby));
+        assert!(board.pickable.is_none());
+        assert_eq!(ranked(), original);
     }
 
     #[test]

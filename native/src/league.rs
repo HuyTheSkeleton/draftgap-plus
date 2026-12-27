@@ -25,7 +25,10 @@ pub enum Event {
 
 /// Delivers the initial state and subsequent changes on a worker thread.
 /// Returning false from the callback stops the worker.
-pub fn watch(send: impl Fn(Event) -> bool + Send + 'static) {
+pub fn watch(
+    send: impl Fn(Event) -> bool + Send + 'static,
+    send_pickable: impl Fn(HashSet<String>) -> bool + Send + 'static,
+) {
     thread::spawn(move || {
         let Ok(client) = client() else {
             send(Event::Offline);
@@ -41,7 +44,7 @@ pub fn watch(send: impl Fn(Event) -> bool + Send + 'static) {
         };
         loop {
             if let Some(lcu) = discover() {
-                if !lcu.follow(&client, &mut publish) {
+                if !lcu.follow(&client, &mut publish, &send_pickable) {
                     return;
                 }
             }
@@ -111,7 +114,13 @@ impl Connection {
 
     // Subscribe before taking a snapshot so picks during startup aren't missed.
     // A broken socket alone must never clear the live board or role overrides.
-    fn follow(&self, client: &Client, publish: &mut impl FnMut(&Event) -> bool) -> bool {
+    fn follow(
+        &self,
+        client: &Client,
+        publish: &mut impl FnMut(&Event) -> bool,
+        send_pickable: &impl Fn(HashSet<String>) -> bool,
+    ) -> bool {
+        let mut lookup = PickableLookup::default();
         let mut stream = events::subscribe(self);
         let mut retry = Instant::now() + Duration::from_secs(30);
         let mut current = self.poll(client);
@@ -123,6 +132,13 @@ impl Connection {
             }
             if !publish(&event) {
                 return false;
+            }
+            if !matches!(event, Event::Draft { .. }) {
+                lookup = PickableLookup::default();
+            } else if let Some(ids) = lookup.fetch(Instant::now(), || self.pickable(client)) {
+                if !send_pickable(ids) {
+                    return false;
+                }
             }
             if let Some(socket) = &mut stream {
                 let (next, keep_stream) =
@@ -149,6 +165,22 @@ impl Connection {
         true
     }
 
+    fn pickable(&self, client: &Client) -> Option<HashSet<String>> {
+        let response = client
+            .get(format!(
+                "https://127.0.0.1:{}/lol-champ-select/v1/pickable-champion-ids",
+                self.port
+            ))
+            .basic_auth("riot", Some(&self.token))
+            .timeout(Duration::from_millis(500))
+            .send()
+            .ok()?;
+        if response.status() != StatusCode::OK {
+            return None;
+        }
+        parse_pickable(&response.bytes().ok()?)
+    }
+
     fn poll(&self, client: &Client) -> Option<Event> {
         let response = client
             .get(format!(
@@ -164,6 +196,44 @@ impl Connection {
             _ => None,
         }
     }
+}
+
+// The client may not have populated this list when the session first appears.
+// Retry on existing sync ticks only, never on every hover or UI refresh.
+#[derive(Default)]
+struct PickableLookup {
+    attempts: u8,
+    retry_at: Option<Instant>,
+}
+
+impl PickableLookup {
+    fn fetch(
+        &mut self,
+        now: Instant,
+        request: impl FnOnce() -> Option<HashSet<String>>,
+    ) -> Option<HashSet<String>> {
+        if self.attempts >= 3 || self.retry_at.is_some_and(|time| time > now) {
+            return None;
+        }
+        let result = request();
+        self.attempts = if result.is_some() {
+            3
+        } else {
+            self.attempts + 1
+        };
+        self.retry_at = Some(now + Duration::from_secs(2));
+        result
+    }
+}
+
+fn parse_pickable(bytes: &[u8]) -> Option<HashSet<String>> {
+    let ids: Vec<i32> = serde_json::from_slice(bytes).ok()?;
+    let ids: HashSet<_> = ids
+        .into_iter()
+        .filter(|&id| id > 0)
+        .map(|id| id.to_string())
+        .collect();
+    (!ids.is_empty()).then_some(ids)
 }
 
 fn game_running() -> bool {
@@ -396,6 +466,34 @@ XWehWA==
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pickable_ids_ignore_duplicates_and_fail_open_without_a_list() {
+        assert_eq!(
+            parse_pickable(b"[103,238,103,0,-1]"),
+            Some(HashSet::from(["103".into(), "238".into()]))
+        );
+        for response in ["[]", "[0,-1]", "null", "[103,null]", "{}"] {
+            assert!(parse_pickable(response.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn pickable_lookup_is_bounded_and_stops_after_success() {
+        let now = Instant::now();
+        let mut lookup = PickableLookup::default();
+        assert!(lookup.fetch(now, || None).is_none());
+        lookup.fetch(now + Duration::from_secs(1), || panic!("early retry"));
+        assert!(lookup
+            .fetch(now + Duration::from_secs(2), || parse_pickable(b"[103]"))
+            .is_some());
+        lookup.fetch(now + Duration::from_secs(10), || panic!("already loaded"));
+        let mut missing = PickableLookup::default();
+        for seconds in [0, 2, 4] {
+            missing.fetch(now + Duration::from_secs(seconds), || None);
+        }
+        missing.fetch(now + Duration::from_secs(6), || panic!("retry limit"));
+    }
 
     #[test]
     fn parses_only_complete_lcu_arguments() {

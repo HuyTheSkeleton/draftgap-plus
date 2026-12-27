@@ -6,7 +6,7 @@ slint::slint! {
     export struct Insight { title: string, message: string, direction: int }
     export struct PairMark { name: string, icon: Portrait, effect: string, exact: string, direction: int }
     export struct ScalePoint { valid: bool, fraction: float, label: string }
-    export struct Row { key: string, slot: int, pick: Pick, tier: string, games: string, delta: string, rate: string, positive: bool, favorite: bool, duo: PairMark, matchup: PairMark }
+    export struct Row { key: string, slot: int, pick: Pick, tier: string, games: string, delta: string, rate: string, positive: bool, favorite: bool, unavailable: bool, duo: PairMark, matchup: PairMark }
     export struct PoolEntry { key: string, name: string, icon: Portrait, favorite: bool }
 
     export struct DamageMix { physical: float, magic: float, legend: string }
@@ -167,6 +167,7 @@ slint::slint! {
         callback toggle-startup();
         in-out property <bool> settings-open;
         in-out property <bool> pool-only;
+        in-out property <int> unavailable-mode;
         in-out property <bool> favorites-first;
         in-out property <bool> ignore-winrates;
         in-out property <int> risk: 2;
@@ -281,6 +282,12 @@ slint::slint! {
                             Chip { caption: root.ignore-winrates ? "Base winrates: Off" : "Base winrates: On"; active: !root.ignore-winrates; press => {root.ignore-winrates = !root.ignore-winrates; root.save-settings();} }
                             Chip { caption: root.analyze-hovers ? "Analyze hovers: On" : "Analyze hovers: Off"; active: root.analyze-hovers; press => {root.analyze-hovers = !root.analyze-hovers; root.preview-key = ""; root.save-settings();} }
                             Chip { caption: root.favorites-first ? "Favorites first: On" : "Favorites first: Off"; active: root.favorites-first; press => {root.favorites-first = !root.favorites-first; root.save-settings();} }
+                        }
+                        HorizontalLayout { height: 32px; spacing: 6px;
+                            Label { text: "Unavailable in live select"; width: 178px; }
+                            for mode[i] in ["Bottom", "In place", "Hidden"] : Chip {
+                                caption: mode; active: root.unavailable-mode == i; press => {root.unavailable-mode = i; root.save-settings();}
+                            }
                         }
                         if root.windows-desktop : HorizontalLayout { height: 32px; spacing: 6px;
                             Chip { caption: root.auto-minimize ? "Minimize in game: On" : "Minimize in game: Off"; active: root.auto-minimize; press => {root.auto-minimize = !root.auto-minimize; root.save-settings();} }
@@ -458,6 +465,7 @@ slint::slint! {
                         ListView {
                             visible: root.rows.length > 0;
                             for row[i] in root.rows : Rectangle {
+                                opacity: row.unavailable ? 0.55 : 1;
                                 height: 46px; background: hit.has-hover ? #2a303b : mod(i,2)==0 ? #1c1c1f : #161618;
                                 HorizontalLayout {
                                     padding-left: 9px; padding-right: 9px; spacing: 6px;
@@ -478,7 +486,7 @@ slint::slint! {
                                 star := TouchArea { x: 0px; width: 39px; mouse-cursor: pointer; clicked => {root.favorite(row.key,row.slot);} }
                                 hit := TouchArea { x: 39px; width: parent.width - 123px; mouse-cursor: pointer;
                                     changed has-hover => {
-                                        root.hover-note = self.has-hover ? row.pick.name + " · " + row.games + " games · Δ " + row.delta
+                                        root.hover-note = self.has-hover ? row.pick.name + (row.unavailable ? " · Not pickable" : "") + " · " + row.games + " games · Δ " + row.delta
                                             + (row.duo.name == "" ? "" : " · With " + row.duo.name + " " + row.duo.exact)
                                             + (row.matchup.name == "" ? "" : " · Vs " + row.matchup.name + " " + row.matchup.exact) : "";
                                     }

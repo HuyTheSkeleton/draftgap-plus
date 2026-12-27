@@ -6,6 +6,25 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Unavailable {
+    #[default]
+    Bottom,
+    InPlace,
+    Hidden,
+}
+
+impl Unavailable {
+    pub fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::InPlace,
+            2 => Self::Hidden,
+            _ => Self::Bottom,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
@@ -14,6 +33,7 @@ pub struct Settings {
     pub auto_minimize: bool,
     pub favorites_first: bool,
     pub pool_only: bool,
+    pub unavailable: Unavailable,
     pub site: String,
     pub pool: [BTreeSet<String>; 5],
 }
@@ -77,6 +97,7 @@ mod tests {
         let mut prefs = Settings {
             site: "U.GG".into(),
             pool_only: true,
+            unavailable: Unavailable::Hidden,
             analyze_hovers: true,
             auto_minimize: true,
             ..Default::default()
@@ -95,6 +116,7 @@ mod tests {
         let legacy = Settings::load(&path).unwrap();
         assert_eq!(legacy.scoring, Scoring::default());
         assert!(!legacy.auto_minimize);
+        assert_eq!(legacy.unavailable, Unavailable::Bottom);
         fs::write(&path, b"invalid").unwrap();
         assert!(Settings::load(&path).is_err());
         fs::remove_file(path).unwrap();

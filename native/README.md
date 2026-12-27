@@ -15,6 +15,8 @@ Two optional switches in **Settings** are off by default:
 
 ## Settings and champion pools
 
+**Unavailable in live select** uses the local League client's pickable champion list, including any free rotation or temporary access allowed by that queue. It applies only to live ally suggestions, after ranking and tier assignment. **Bottom** (default) puts unpickable champions after playable ones, even when starred. **In place** keeps their usual order. Both dim unavailable rows. **Hidden** removes them from the list. The preference is saved, but the list is discarded when select ends. If League returns no usable list, normal suggestions remain visible. Manual drafts and opponent suggestions are unaffected.
+
 Star a recommendation or open Settings to edit any champion's pool membership for each role. My pool limits ally suggestions to starred champion-role combinations. Favorites first pins them above other ally picks while keeping their original tiers. Neither option changes opponent recommendations, draft scoring, bans, or filled-role exclusions. Minimum games means the weekly estimate from the last 30 days, not the current patch game count. Lower risk puts more weight on prior expectations. Ignoring base winrates leaves matchup and duo effects active for both sides.
 
 Scoring, pool, hover analysis, and stats site preferences save automatically to `%LOCALAPPDATA%\DraftGapPlus\settings.json`, separate from the dataset cache and the original Tauri preferences. If the file cannot be read, the app uses defaults without overwriting it. Move the damaged file aside and restart to save again.

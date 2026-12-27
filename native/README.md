@@ -27,6 +27,12 @@ Click a locked champion in either sidebar (or its Role button) to inspect indivi
 
 Select a role to move the champion or swap it with another locked pick. During live select this only changes local calculations, never the League client. SET marks a corrected role. Reset roles clears corrections for the selected team, and leaving select clears both teams' corrections. Hovered champions cannot be pinned.
 
+## Matchups, duos and scaling
+
+The recommendation table shows each candidate’s largest adjusted duo and opponent effect by absolute magnitude. Numbers are percentage points relative to neutral, not raw pair winrates. Green and red mark effects of at least one point; smaller effects stay muted. A dash means no observed pair. Hover a row for champion names, or use Preview for the full breakdown.
+
+Draft Analysis → Scaling compares the two lineups across five game durations. Each series measures the team's relative strength at that duration against its own baseline (50% neutral). The curves are not complementary win probabilities. A missing point indicates insufficient historical data for the lineup. Previews, role changes and hover analysis affect the chart without changing the League client.
+
 ## Smoke test
 
 Click Ally Mid, search for Ahri and click her row. Check that Mid and Ahri disappear from ally recommendations and both winrates update. Choose Opponent Mid and pick Zed. Compare rankings, remove picks with × and reset. With LoLalytics selected, Ahri’s Build link should open `https://lolalytics.com/lol/ahri/build/?lane=middle`.

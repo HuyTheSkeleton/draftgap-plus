@@ -178,6 +178,37 @@ impl Board {
         } else {
             w.set_preview_key(SharedString::new());
         }
+        if w.get_category() == 4 {
+            let (ally, opponent) = if w.get_opponent() {
+                (enemy, &trial)
+            } else {
+                (&trial, enemy)
+            };
+            let ours = self.prefs.scoring.scaling(&data.history, ally);
+            let theirs = self.prefs.scoring.scaling(&data.history, opponent);
+            let peak = ours
+                .iter()
+                .chain(&theirs)
+                .flatten()
+                .map(|rate| (rate - 0.5).abs())
+                .fold(0.0_f64, f64::max);
+            let span = ((peak * 20.).ceil().max(1.) / 20.).min(0.5);
+            let curve = |values: [Option<f64>; 5]| {
+                model(
+                    values
+                        .into_iter()
+                        .map(|rate| ui::ScalePoint {
+                            valid: rate.is_some(),
+                            label: rate.map(percent).unwrap_or_else(|| "—".into()),
+                            fraction: (0.5 - (rate.unwrap_or(0.5) - 0.5) / (2. * span)) as f32,
+                        })
+                        .collect(),
+                )
+            };
+            w.set_ally_curve(curve(ours));
+            w.set_enemy_curve(curve(theirs));
+            w.set_scale_span((span * 100.).round() as i32);
+        }
         if w.get_category() == 3 {
             let items = self
                 .prefs
@@ -274,6 +305,34 @@ impl Board {
                 metric("Overall", summary.overall, true)
             },
         ]));
+    }
+    fn interaction(&self, pair: Option<draft::Interaction>, team: &Team) -> ui::PairMark {
+        let Some(pair) = pair else {
+            return ui::PairMark::default();
+        };
+        let other = self.pick(team[pair.role].as_deref(), pair.role);
+        let pp = (pair.rate - 0.5) * 100.;
+        ui::PairMark {
+            name: other.name,
+            icon: other.icon,
+            effect: if pp.abs() < 0.005 {
+                "0.00".into()
+            } else {
+                format!("{pp:+.2}").into()
+            },
+            exact: if pp.abs() < 0.005 {
+                "0.00 pp".into()
+            } else {
+                format!("{pp:+.2} pp").into()
+            },
+            direction: if pair.rate >= 0.51 {
+                1
+            } else if pair.rate <= 0.49 {
+                -1
+            } else {
+                0
+            },
+        }
     }
     fn pick(&self, key: Option<&str>, slot: usize) -> Pick {
         let champ = key.and_then(|k| self.data.as_ref()?.current.champions.get(k));
@@ -483,6 +542,8 @@ impl Board {
                         || normalize(&c.id).contains(&query))
             })
             .map(|s| Row {
+                duo: self.interaction(s.duo, team),
+                matchup: self.interaction(s.matchup, enemy),
                 favorite: self.prefs.pool[s.role].contains(&s.key),
                 pick: self.pick(Some(&s.key), s.role),
                 key: s.key.into(),
@@ -497,6 +558,7 @@ impl Board {
         if !w.get_opponent() && self.prefs.favorites_first {
             rows.sort_by_key(|row| !row.favorite);
         }
+        w.set_hover_note(SharedString::new());
         w.set_rows(model(rows));
         w.set_notice(
             if w.get_live() {
@@ -902,6 +964,12 @@ mod tests {
         let original = board.teams.clone();
         let baseline = w.get_ally_rate();
         let candidate = w.get_rows().row_data(0).unwrap();
+        assert_eq!(candidate.duo.name, "Ahri");
+        assert_eq!(candidate.matchup.name, "Zed");
+        println!(
+            "Top row: {} duo {}, vs {}",
+            candidate.pick.name, candidate.duo.exact, candidate.matchup.exact
+        );
         w.set_preview_key(candidate.key.clone());
         w.set_preview_slot(candidate.slot);
         w.set_analysis(true);
@@ -917,6 +985,39 @@ mod tests {
         }));
         let rgb: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
         std::fs::write("target/analysis.rgb", rgb).unwrap();
+        w.set_category(4);
+        board.render(&w);
+        assert_eq!(w.get_ally_curve().row_count(), 5);
+        assert_eq!(w.get_enemy_curve().row_count(), 5);
+        let ally_curve: Vec<_> = w.get_ally_curve().iter().map(|p| p.label).collect();
+        let enemy_curve: Vec<_> = w.get_enemy_curve().iter().map(|p| p.label).collect();
+        println!("Preview scaling: {ally_curve:?} vs {enemy_curve:?}");
+        assert!(ally_curve.iter().all(|label| label.ends_with('%')));
+        screen.request_redraw();
+        assert!(screen.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, 1220);
+        }));
+        let rgb: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        std::fs::write("target/scaling.rgb", rgb).unwrap();
+        w.set_preview_key(SharedString::new());
+        w.set_opponent(true);
+        board.render(&w);
+        assert_eq!(
+            w.get_enemy_curve()
+                .iter()
+                .map(|p| p.label)
+                .collect::<Vec<_>>(),
+            enemy_curve
+        );
+        assert_ne!(
+            w.get_ally_curve()
+                .iter()
+                .map(|p| p.label)
+                .collect::<Vec<_>>(),
+            ally_curve
+        );
+        w.set_opponent(false);
+        w.set_preview_key(candidate.key.clone());
         w.set_category(3);
         board.render(&w);
         assert!(w.get_insights().row_count() > 0);

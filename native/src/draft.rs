@@ -433,25 +433,37 @@ pub struct Insight {
     pub direction: i32,
 }
 
-// The web model sums time-specific rating residuals, not champion win rates.
-fn scaling_change(history: &Dataset, team: &Team, prior_games: f64) -> Option<f64> {
-    let mut early = 0.0;
-    let mut late = 0.0;
+// Sum time-specific rating residuals, not champion win rates. A missing sample
+// invalidates only that interval, never a different interval or the whole draft.
+fn scaling_at(history: &Dataset, team: &Team, prior_games: f64, index: usize) -> Option<f64> {
+    let mut total = 0.0;
+    if team.iter().all(Option::is_none) {
+        return None;
+    }
     for (role, slot) in team.iter().enumerate() {
         let Some(key) = slot else { continue };
         let data = history.role(key, role)?;
-        let times = data.by_time.as_ref()?;
-        let first = times.first()?.as_ref()?.observed()?;
-        let last = times.get(4)?.as_ref()?.observed()?;
+        let sample = data.by_time.as_ref()?.get(index)?.as_ref()?.observed()?;
         if data.stats.games == 0.0 {
             return None;
         }
         let base = data.stats.adjusted_rate(0.5, prior_games);
-        let baseline = rating(base);
-        early += rating(first.adjusted_rate(base, prior_games)) - baseline;
-        late += rating(last.adjusted_rate(base, prior_games)) - baseline;
+        total += rating(sample.adjusted_rate(base, prior_games)) - rating(base);
     }
-    Some(probability(late) * 100.0 - probability(early) * 100.0)
+    Some(probability(total))
+}
+
+impl Scoring {
+    pub fn scaling(self, history: &Dataset, team: &Team) -> [Option<f64>; 5] {
+        std::array::from_fn(|i| scaling_at(history, team, self.prior_games(), i))
+    }
+}
+
+fn scaling_change(history: &Dataset, team: &Team, prior_games: f64) -> Option<f64> {
+    Some(
+        (scaling_at(history, team, prior_games, 4)? - scaling_at(history, team, prior_games, 0)?)
+            * 100.0,
+    )
 }
 
 fn pair_insight(title: String, label: &str, rate: f64, side: i32) -> Option<Insight> {
@@ -597,6 +609,38 @@ pub struct Suggestion {
     pub tier: &'static str,
     pub winrate: f64,
     pub games: f64,
+    pub duo: Option<Interaction>,
+    pub matchup: Option<Interaction>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Interaction {
+    pub role: usize,
+    pub rate: f64,
+}
+
+// Select by magnitude so a bad counter isn't hidden by a weaker positive matchup.
+fn highlight(
+    candidate: usize,
+    row: Contribution,
+    duo: &mut Option<Interaction>,
+    matchup: &mut Option<Interaction>,
+) {
+    if row.games <= 0.0 {
+        return;
+    }
+    let (best, role) = match row.factor {
+        Factor::Duo(a, b) if a == candidate => (duo, b),
+        Factor::Duo(a, b) if b == candidate => (duo, a),
+        Factor::Matchup(a, b) if a == candidate => (matchup, b),
+        _ => return,
+    };
+    if best.is_none_or(|old| (row.rate - 0.5).abs() > (old.rate - 0.5).abs()) {
+        *best = Some(Interaction {
+            role,
+            rate: row.rate,
+        });
+    }
 }
 
 pub fn suggestions(
@@ -629,11 +673,17 @@ impl Scoring {
                     continue;
                 }
                 trial[role] = Some(key.clone());
+                let (mut duo, mut matchup) = (None, None);
+                let summary = self.analyze(current, history, &trial, enemy, |row| {
+                    highlight(role, row, &mut duo, &mut matchup);
+                });
                 result.push(Suggestion {
                     key: key.clone(),
                     role,
                     tier: "",
-                    winrate: self.winrate(current, history, &trial, enemy),
+                    duo,
+                    matchup,
+                    winrate: summary.overall,
                     games: current.stats(key, role).games,
                 });
                 trial[role] = None;
@@ -869,6 +919,11 @@ mod tests {
             scaling_change(&history, &team, Scoring::default().prior_games()).unwrap(),
             20.0,
         );
+        let curve = Scoring::default().scaling(&history, &team);
+        close(curve[0].unwrap(), 0.40);
+        close(curve[4].unwrap(), 0.60);
+        assert_eq!(&curve[1..4], &[None; 3]);
+        assert_eq!(Scoring::default().scaling(&history, &empty), [None; 5]);
         let rows = insights(&current, &history, &team, &empty);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].direction, 0);
@@ -1063,6 +1118,37 @@ mod tests {
     }
 
     #[test]
+    fn highlights_only_pairs_involving_the_candidate() {
+        let mut duo = None;
+        let mut matchup = None;
+        for (factor, rate, games) in [
+            (Factor::Duo(0, 1), 0.9, 100.),
+            (Factor::Duo(0, 2), 0.52, 100.),
+            (Factor::Duo(2, 4), 0.47, 100.),
+            (Factor::Matchup(0, 2), 0.8, 100.),
+            (Factor::Matchup(2, 3), 0.51, 100.),
+            (Factor::Matchup(2, 4), 0.46, 0.),
+        ] {
+            highlight(
+                2,
+                Contribution {
+                    factor,
+                    rate,
+                    games,
+                },
+                &mut duo,
+                &mut matchup,
+            );
+        }
+        let duo = duo.unwrap();
+        let matchup = matchup.unwrap();
+        assert_eq!(duo.role, 4);
+        close(duo.rate, 0.47);
+        assert_eq!(matchup.role, 3);
+        close(matchup.rate, 0.51);
+    }
+
+    #[test]
     fn tiers_compare_to_each_tier_leader_and_stop_at_d() {
         let mut rows = [0.60, 0.59, 0.58, 0.56, 0.54, 0.52, 0.50].map(|winrate| Suggestion {
             key: String::new(),
@@ -1070,6 +1156,8 @@ mod tests {
             tier: "",
             winrate,
             games: 0.0,
+            duo: None,
+            matchup: None,
         });
         assign_tiers(&mut rows);
         assert_eq!(rows.map(|s| s.tier), ["S", "S", "A", "B", "C", "D", "D"]);

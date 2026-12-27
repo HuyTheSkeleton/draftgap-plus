@@ -45,7 +45,27 @@ pub struct Champion {
     roles: BTreeMap<usize, RoleData>,
 }
 
-type PairTable = BTreeMap<usize, BTreeMap<String, Stats>>;
+type PairTable = BTreeMap<usize, PairRow>;
+
+// Pair rows are immutable after loading. Keep numeric Riot keys in sorted order
+// without retaining a tree node or allocating a String for every observation.
+#[derive(Debug, Deserialize)]
+#[serde(from = "BTreeMap<u32, Stats>")]
+struct PairRow(Box<[(u32, Stats)]>);
+
+impl From<BTreeMap<u32, Stats>> for PairRow {
+    fn from(row: BTreeMap<u32, Stats>) -> Self {
+        Self(row.into_iter().collect())
+    }
+}
+
+impl PairRow {
+    fn get(&self, key: &str) -> Option<Stats> {
+        let id = key.parse::<u32>().ok()?;
+        let index = self.0.binary_search_by_key(&id, |entry| entry.0).ok()?;
+        Some(self.0[index].1)
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct RoleData {
@@ -262,7 +282,6 @@ impl Pair {
         table
             .get(&to.role)
             .and_then(|row| row.get(to.key))
-            .copied()
             .unwrap_or_default()
     }
 
@@ -1000,6 +1019,19 @@ mod tests {
         let enemy = scoring.insights(&data, &data, &empty, &team);
         assert!(enemy[0].message.contains("+15.00 pp"));
         assert!(enemy[1].message.contains("Critical: 35.00%"));
+    }
+
+    #[test]
+    fn pair_rows_lookup_numeric_keys_without_rounding() {
+        let row: PairRow = serde_json::from_str(
+            r#"{"103":{"games":3,"wins":1.125},"2":{"games":0,"wins":null},"10":{"games":4,"wins":2.5}}"#,
+        )
+        .unwrap();
+        assert_eq!(row.get("2").unwrap().wins, 0.0);
+        assert_eq!(row.get("10").unwrap().wins, 2.5);
+        assert_eq!(row.get("103").unwrap().wins, 1.125);
+        assert!(row.get("11").is_none());
+        assert!(row.get("unknown").is_none());
     }
 
     #[test]

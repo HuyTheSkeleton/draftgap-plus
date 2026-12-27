@@ -116,9 +116,57 @@ impl Connection {
 }
 
 #[cfg(windows)]
+fn process_running(name: &str) -> Option<bool> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+
+    // SAFETY: transfer the valid snapshot to OwnedHandle exactly once. Each call
+    // writes to a sized PROCESSENTRY32W while the snapshot is still alive.
+    unsafe {
+        let raw = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if raw == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let snapshot = OwnedHandle::from_raw_handle(raw);
+        let mut entry = PROCESSENTRY32W::default();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = Process32FirstW(snapshot.as_raw_handle(), &mut entry);
+        while found != 0 {
+            let end = entry.szExeFile.iter().position(|&c| c == 0)?;
+            if end == name.len()
+                && String::from_utf16_lossy(&entry.szExeFile[..end]).eq_ignore_ascii_case(name)
+            {
+                return Some(true);
+            }
+            found = Process32NextW(snapshot.as_raw_handle(), &mut entry);
+        }
+        (GetLastError() == ERROR_NO_MORE_FILES).then_some(false)
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn snapshot_finds_current_process_and_handles_absent_names() {
+    let exe = std::env::current_exe().unwrap();
+    let name = exe.file_name().unwrap().to_str().unwrap();
+    assert_eq!(process_running(&name.to_ascii_uppercase()), Some(true));
+    assert_eq!(process_running("not/a/process"), Some(false));
+}
+
+#[cfg(windows)]
 fn discover() -> Option<Connection> {
     use std::{os::windows::process::CommandExt, path::PathBuf, process::Command};
 
+    // Fall back to the existing lookup on snapshot errors, not on confirmed absence.
+    if process_running("LeagueClientUx.exe") == Some(false) {
+        return None;
+    }
     let powershell = PathBuf::from(std::env::var_os("SystemRoot")?)
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let output = Command::new(powershell)

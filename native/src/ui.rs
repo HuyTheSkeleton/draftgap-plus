@@ -1,6 +1,6 @@
 slint::slint! {
     #[edition = "1.19"]
-    import { ComboBox, LineEdit, ListView, Palette } from "std-widgets.slint";
+    import { LineEdit, ListView, Palette } from "std-widgets.slint";
     import "../../apps/frontend/public/fonts/Oswald-VariableFont_wght.ttf";
     import "../../apps/frontend/public/fonts/OpenSans-VariableFont_wdth,wght.ttf";
 
@@ -55,6 +55,21 @@ slint::slint! {
         background: active ? accent.with-alpha(0.16) : hit.has-hover ? Theme.border : Theme.surface;
         border-width: 1px; border-color: active ? accent.with-alpha(0.6) : Theme.border;
         Label { text: root.caption; horizontal-alignment: center; font-size: Theme.small; color: root.active ? root.accent : Theme.text; }
+        hit := TouchArea { mouse-cursor: pointer; clicked => { root.press(); } }
+    }
+    component FlatAction inherits Rectangle {
+        in property <string> caption;
+        in property <bool> active;
+        in property <length> size: Theme.normal;
+        out property <color> ink: root.active ? Theme.text : hit.has-hover ? #d4d4d4 : Theme.muted;
+        callback press();
+        accessible-role: button;
+        accessible-label: caption;
+        accessible-action-default => { root.press(); }
+        if root.caption != "" : Label {
+            text: root.caption; font-size: root.size; font-weight: 600;
+            horizontal-alignment: center; color: root.ink;
+        }
         hit := TouchArea { mouse-cursor: pointer; clicked => { root.press(); } }
     }
     component Avatar inherits Rectangle {
@@ -184,6 +199,10 @@ slint::slint! {
         in-out property <int> selected-row: -1;
         property <int> search-request;
         in-out property <bool> shortcuts-open;
+        in-out property <bool> options-open;
+        in property <string> app-version;
+        in property <string> updated;
+        in property <bool> connected;
         changed analysis => { keys.focus(); }
         changed settings-open => { keys.focus(); }
         title: "DraftGap+  •  Draft"; background: Theme.background;
@@ -259,7 +278,7 @@ slint::slint! {
         in-out property <bool> opponent;
         in-out property <int> filter: -1;
         in-out property <string> query;
-        out property <string> provider: site.current-value;
+        out property <string> provider: root.sites[root.site-index];
         callback received();
         callback retry();
         callback refresh();
@@ -290,10 +309,18 @@ slint::slint! {
             else { return reject; }
             return accept;
         }
+        function switch-view(analysis: bool) {
+            root.settings-open = false; root.analysis = analysis;
+            root.focus-key = ""; root.preview-key = ""; keys.focus(); root.refresh();
+        }
         function shortcut(event: KeyEvent) -> EventResult {
             if event.modifiers.alt || event.modifiers.meta { return reject; }
             if event.text == Key.F1 {
-                if !event.repeat { root.shortcuts-open = !root.shortcuts-open; keys.focus(); }
+                if !event.repeat { root.options-open = false; root.shortcuts-open = !root.shortcuts-open; keys.focus(); }
+                return accept;
+            }
+            if root.options-open {
+                if event.text == Key.Escape { root.options-open = false; }
                 return accept;
             }
             if root.shortcuts-open {
@@ -342,19 +369,51 @@ slint::slint! {
         VerticalLayout {
             x: 0px; y: 0px; width: root.width; height: root.height;
             Rectangle {
-                height: 54px; background: Theme.primary;
+                height: 62px; background: Theme.primary;
+                Rectangle { y: parent.height - 2px; height: 2px; background: Theme.border; }
                 HorizontalLayout {
-                    padding-left: 20px; padding-right: 20px; spacing: 15px; alignment: stretch;
-                    Label { text: "DRAFTGAP+"; font-weight: 600; font-size: 24px; letter-spacing: 0.6px; width: 122px; }
-                    Label { text: root.patch; font-size: Theme.small; color: Theme.muted; }
-                    Label { text: root.connection; font-size: Theme.small; color: root.live ? #66e3ad : #b8b8c1; horizontal-alignment: right; min-width: 220px; }
+                    padding-left: 8px; padding-right: 6px; padding-bottom: 2px; spacing: 8px;
+                    Label { text: "DRAFTGAP+"; font-weight: 600; font-size: 46px; letter-spacing: 1px; width: 226px; }
+                    VerticalLayout { width: 112px; padding-top: 23px;
+                                            Label { text: root.app-version; color: #858585; font-size: Theme.heading; }
+                                        }
+                    VerticalLayout {
+                        horizontal-stretch: 1; alignment: center; padding-right: 8px;
+                        Label { text: root.patch.to-uppercase(); font-size: 12px; color: Theme.muted; horizontal-alignment: right; }
+                        if root.updated != "" : Label { text: root.updated.to-uppercase(); font-size: 12px; color: Theme.muted; horizontal-alignment: right; }
+                    }
+                    VerticalLayout { alignment: center;
+                        Rectangle {
+                            width: 156px; height: 30px; border-radius: 15px;
+                            background: root.connected ? Theme.text : Theme.surface;
+                            Label { text: root.connection.to-uppercase(); horizontal-alignment: center;
+                                color: root.connected ? Theme.surface : Theme.text;
+                                font-weight: root.connected ? 700 : 400; font-size: Theme.small; }
+                        }
+                    }
                     if root.live : VerticalLayout { alignment: center; Chip {
                         width: 154px; active: root.analyze-hovers; accent: Theme.gold;
                         caption: root.analyze-hovers ? "Analyze hovers: On" : "Analyze hovers: Off";
                         press => {root.analyze-hovers = !root.analyze-hovers; root.preview-key = ""; root.save-settings();}
                     } }
-                    VerticalLayout { alignment: center; Chip { width: 80px; caption: "Keys · F1"; active: root.shortcuts-open; press => {root.shortcuts-open = !root.shortcuts-open; keys.focus();} } }
-                    VerticalLayout { alignment: center; site := ComboBox { width: 133px; model: root.sites; current-index <=> root.site-index; selected(value) => {root.save-settings();} } }
+                    gear := FlatAction {
+                        width: 38px; accessible-label: "Settings"; active: root.settings-open;
+                        press => { root.settings-open = !root.settings-open; root.refresh(); }
+                        Path {
+                            width: 26px; height: 26px; viewbox-width: 24; viewbox-height: 24;
+                            stroke: gear.ink; stroke-width: 1.8px;
+                            commands: "M10 2 H14 L15 5 L17 6 L20 5 L22 9 L19.5 11 V13 L22 15 L20 19 L17 18 L15 19 L14 22 H10 L9 19 L7 18 L4 19 L2 15 L4.5 13 V11 L2 9 L4 5 L7 6 L9 5 Z";
+                        }
+                        Rectangle { width: 9px; height: 9px; border-radius: 5px; border-width: 2px; border-color: gear.ink; }
+                    }
+                    more := FlatAction {
+                        width: 32px; accessible-label: "Options"; active: root.options-open;
+                        press => { root.options-open = true; keys.focus(); }
+                        for i in 3 : Rectangle {
+                            width: 4px; height: 4px; y: parent.height / 2 - 10px + i * 8px;
+                            border-radius: 2px; background: more.ink;
+                        }
+                    }
                 }
             }
             HorizontalLayout {
@@ -367,13 +426,21 @@ slint::slint! {
                 }
                 VerticalLayout {
                     horizontal-stretch: 4; padding-left: 15px; padding-right: 15px; spacing: 10px;
-                    HorizontalLayout {
-                        height: 50px; spacing: 10px;
-                        VerticalLayout { alignment: center; Chip { width: 72px; caption: "Draft"; active: !root.analysis && !root.settings-open; press => {root.settings-open = false; root.analysis = false; root.focus-key = ""; root.preview-key = ""; root.refresh();} } }
-                        if root.ready : VerticalLayout { alignment: center; Chip { width: 126px; caption: "Draft Analysis"; active: root.analysis && !root.settings-open; press => {root.settings-open = false; root.analysis = true; root.focus-key = ""; root.preview-key = ""; root.refresh();} } }
-                        VerticalLayout { alignment: center; Chip { width: 90px; caption: "Settings"; active: root.settings-open; press => {root.settings-open = !root.settings-open; root.refresh();} } }
-                        Label { text: root.ready && !root.analysis && !root.settings-open ? root.rows.length + " recommendations" : ""; color: Theme.muted; }
-                        if !root.live : VerticalLayout { alignment: center; Chip { width: 100px; caption: "Reset draft"; press => {root.reset();} } }
+                    Rectangle {
+                        height: 49px;
+                        Rectangle { x: -15px; width: parent.width + 30px; background: Theme.primary;
+                            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.border; }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            FlatAction { width: 62px; caption: "DRAFT"; active: !root.analysis && !root.settings-open;
+                                press => { root.switch-view(false); } }
+                            if root.ready : FlatAction { width: 132px; caption: "DRAFT ANALYSIS"; active: root.analysis && !root.settings-open;
+                                press => { root.switch-view(true); } }
+                            Label { text: root.ready && !root.analysis && !root.settings-open ? root.rows.length + " recommendations" : "";
+                                font-size: Theme.small; color: Theme.muted; horizontal-alignment: right; }
+                            if !root.live : FlatAction { width: 90px; caption: "RESET DRAFT"; size: Theme.small; press => { root.reset(); } }
+                        }
                     }
                     if root.save-error != "" : Label { text: root.save-error; color: #ff907d; height: 24px; }
                     if root.settings-open : VerticalLayout {
@@ -634,6 +701,26 @@ slint::slint! {
                 }
             }
         }
+        }
+        if root.options-open : Rectangle {
+            TouchArea { clicked => { root.options-open = false; } }
+            Rectangle {
+                x: parent.width - self.width - 8px; y: 56px; width: 214px; height: 248px;
+                background: Theme.primary; border-width: 1px; border-color: Theme.border; border-radius: 5px;
+                TouchArea {}
+                VerticalLayout {
+                    padding: 10px;
+                    Label { height: 27px; text: "BUILD SITE"; color: Theme.muted; font-size: Theme.small; }
+                    for site[i] in root.sites : FlatAction {
+                        caption: site; active: root.site-index == i;
+                        background: self.active ? Theme.surface : transparent;
+                        press => { root.site-index = i; root.options-open = false; root.save-settings(); }
+                    }
+                    Rectangle { height: 1px; background: Theme.border; }
+                    FlatAction { caption: "Keyboard shortcuts · F1";
+                        press => { root.options-open = false; root.shortcuts-open = true; } }
+                }
+            }
         }
         if root.shortcuts-open : Rectangle {
             background: #00000099;

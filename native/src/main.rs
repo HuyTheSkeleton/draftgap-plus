@@ -480,7 +480,7 @@ impl Board {
                     }
                     self.displayed[i] = team;
                 }
-                w.set_connection("●  Live champion select".into());
+                w.set_connection("Champ select".into());
                 bans.as_slice()
             }
             other => {
@@ -488,9 +488,9 @@ impl Board {
                 self.displayed = self.teams.clone();
                 w.set_connection(
                     match other {
-                        Some(Event::InGame) => "●  In game · Sync paused",
-                        Some(Event::Lobby) => "●  League connected",
-                        _ => "Manual draft  ·  League offline",
+                        Some(Event::InGame) => "In game · Sync paused",
+                        Some(Event::Lobby) => "League connected",
+                        _ => "Not connected",
                     }
                     .into(),
                 );
@@ -498,6 +498,10 @@ impl Board {
             }
         };
         w.set_live(matches!(self.event, Some(Event::Draft { .. })));
+        w.set_connected(matches!(
+            self.event,
+            Some(Event::Lobby | Event::Draft { .. })
+        ));
         if let (Some(data), Some(tx)) = (&self.data, &self.requests) {
             let visible: Vec<_> = self
                 .displayed
@@ -517,14 +521,7 @@ impl Board {
         self.sidebars(w);
         let Some(data) = &self.data else { return };
         w.set_ready(true);
-        w.set_patch(
-            format!(
-                "Patch {}{}",
-                data.current.version,
-                if data.cached { " · cached" } else { "" }
-            )
-            .into(),
-        );
+
         let i = w.get_opponent() as usize;
         let (team, enemy) = (&self.teams[i], &self.teams[1 - i]);
         let scoring = self.prefs.scoring;
@@ -678,6 +675,17 @@ impl Board {
                 self.event = Some(event);
             }
             Message::Loaded(Ok(data)) => {
+                let suffix = if data.cached { " · cached" } else { "" };
+                w.set_patch(format!("Patch {}{suffix}", data.current.version).into());
+                let date = data
+                    .current
+                    .date
+                    .as_deref()
+                    .and_then(|s| s.split('T').next());
+                w.set_updated(match date {
+                    Some(day) if !day.is_empty() => format!("Last updated {day}").into(),
+                    _ => SharedString::new(),
+                });
                 self.scores = None;
                 self.data = Some(data);
             }
@@ -730,6 +738,11 @@ fn clear_filters(w: &DraftWindow) {
     w.set_query(SharedString::new());
     w.set_opponent(false);
 }
+fn setup_header(w: &DraftWindow) {
+    w.set_app_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
+    w.set_sites(model(SITES.into_iter().map(SharedString::from).collect()));
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let Some(activation) = desktop::acquire()?
@@ -737,7 +750,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     };
     let window = DraftWindow::new()?;
-    window.set_sites(model(SITES.into_iter().map(SharedString::from).collect()));
+    setup_header(&window);
     let (tx, rx) = mpsc::channel();
     let sender = Sender(tx, window.as_weak());
     let art_sender = sender.clone();
@@ -933,6 +946,44 @@ mod tests {
     }
 
     #[test]
+    fn header_controls_at_minimum_size() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        setup_header(&w);
+        w.set_ready(true);
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(980, 635));
+        let click = |x, y| {
+            platform::update_timers_and_animations();
+            screen.draw_if_needed(|renderer| {
+                renderer.render(&mut vec![Rgb8Pixel::default(); 980 * 635], 980);
+            });
+            let position = slint::LogicalPosition::new(x, y);
+            let button = PointerEventButton::Left;
+            w.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            w.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+        };
+        click(916., 30.);
+        assert!(w.get_settings_open());
+        click(310., 86.);
+        assert!(w.get_analysis() && !w.get_settings_open());
+        click(210., 86.);
+        assert!(!w.get_analysis());
+        click(958., 30.);
+        assert!(w.get_options_open());
+        click(860., 143.);
+        assert!(!w.get_options_open());
+        assert_eq!(w.get_provider(), SITES[1]);
+        click(958., 30.);
+        click(310., 86.);
+        assert!(!w.get_options_open() && !w.get_analysis());
+    }
+
+    #[test]
     fn draft_shortcuts_respect_search_and_live_select() {
         use slint::platform::{Key, WindowEvent};
         use std::cell::Cell;
@@ -971,7 +1022,14 @@ mod tests {
             });
         };
         platform::update_timers_and_animations();
+        w.set_options_open(true);
+        press(Key::DownArrow.into());
+        assert_eq!(w.get_selected_row(), -1);
+        press(Key::Escape.into());
+        assert!(!w.get_options_open());
+        w.set_options_open(true);
         press(Key::F1.into());
+        assert!(!w.get_options_open());
         assert!(w.get_shortcuts_open());
         press(Key::DownArrow.into());
         assert_eq!(w.get_selected_row(), -1);
@@ -1104,7 +1162,7 @@ mod tests {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
         let w = DraftWindow::new().unwrap();
-        w.set_sites(model(SITES.into_iter().map(SharedString::from).collect()));
+        setup_header(&w);
         w.set_windows_desktop(true);
         w.show().unwrap();
         screen.set_size(PhysicalSize::new(1220, 790));
@@ -1184,6 +1242,9 @@ mod tests {
         board.manual[1][2] = Some("238".into());
         board.render(&w);
         capture("matchup");
+        w.set_options_open(true);
+        capture("options");
+        w.set_options_open(false);
         w.set_analysis(true);
         board.render(&w);
         capture("analysis");
@@ -1225,7 +1286,7 @@ mod tests {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
         let w = DraftWindow::new().unwrap();
-        w.set_sites(model(SITES.into_iter().map(SharedString::from).collect()));
+        setup_header(&w);
         w.show().unwrap();
         screen.set_size(PhysicalSize::new(1220, 790));
         let mut board = Board::default();

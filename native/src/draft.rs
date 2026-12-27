@@ -35,6 +35,7 @@ impl Scoring {
 #[derive(Debug, Deserialize)]
 pub struct Dataset {
     pub version: String,
+    pub date: Option<String>,
     #[serde(rename = "championData")]
     pub champions: BTreeMap<String, Champion>,
 }

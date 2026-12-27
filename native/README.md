@@ -62,6 +62,8 @@ Draft Analysis → Insights flags damage skew, solo matchups, bot synergy, diffi
 
 With League running, enter champion select. Other players’ eligible intents appear with a HOVER badge. Analyze hovers defaults to Off: only locks affect scoring. Toggle it on and check that hovered roles and champions leave the suggested pool and return when cleared. Your own hover is ignored so it does not block recommendations. Verify live picks replace the manual view, bans are hidden from suggestions, and no UI action sends a pick to League. Leaving select should restore the manual board.
 
+The header gear opens Settings. Use the three-dot menu to select the build site or view keyboard shortcuts (`F1`). `Esc` dismisses the menu. The update date refers to the current patch dataset, not the application.
+
 Slint embeds Oswald and Open Sans from `apps/frontend/public/fonts/` at build time. Neither font needs to be installed on Windows. Include `native/FONT-LICENSE.txt` with distributed executables.
 
 ## Visual baseline (offline)
@@ -73,7 +75,7 @@ cargo test --locked --offline --release --target-dir target/phase2 --bin draftga
 cargo test --locked --offline --release --target-dir target/phase2 --bin draftgap-native search_refresh -- --ignored --nocapture
 ```
 
-The first test replaces `target/visual/current/<width>x<height>/*.png` at 1× scale. Copy `current` to a separate baseline directory before changing visuals. Compare empty, Mid search, Ahri, Ahri vs Zed, analysis, settings, full draft (Garen/Lee Sin/Ahri/Ashe/Thresh vs Darius/Vi/Zed/Jinx/Leona), synthetic live hover and unavailable states. Missing optional art is not a rendering regression.
+The first test replaces `target/visual/current/<width>x<height>/*.png` at 1× scale. Copy `current` to a separate baseline directory before changing visuals. Compare empty, Mid search, Ahri, Ahri vs Zed, options, analysis, settings, full draft (Garen/Lee Sin/Ahri/Ashe/Thresh vs Darius/Vi/Zed/Jinx/Leona), synthetic live hover and unavailable states. Missing optional art is not a rendering regression.
 
 Run each benchmark separately on an idle machine. Redraw times measure seven forced full software frames after warmup at 1220×790, excluding PNG encoding. Search measures seven batches of 120 model refreshes, not displayed frames. Neither measures desktop launch time, idle CPU, RAM or actual Windows DPI behavior.
 

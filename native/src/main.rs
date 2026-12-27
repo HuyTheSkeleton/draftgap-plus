@@ -544,6 +544,8 @@ impl Board {
         let scores = self.scores.as_ref().unwrap();
         let baseline = scores.baseline;
         let ally = if i == 0 { baseline } else { 1. - baseline };
+        w.set_ally_winrate(ally as f32);
+        w.set_enemy_winrate((1. - ally) as f32);
         w.set_ally_rate(percent(ally));
         w.set_enemy_rate(percent(1. - ally));
         w.set_ally_mix(mix(data, &self.teams[0]));
@@ -614,6 +616,7 @@ impl Board {
                     delta: format!("{:+.2}%", 100. * (s.winrate - baseline)).into(),
                     positive: s.winrate >= baseline,
                     rate: percent(s.winrate),
+                    winrate: s.winrate as f32,
                 })
             })
             .collect();

@@ -62,6 +62,8 @@ Draft Analysis → Insights flags damage skew, solo matchups, bot synergy, diffi
 
 With League running, enter champion select. Other players’ eligible intents appear with a HOVER badge. Analyze hovers defaults to Off: only locks affect scoring. Toggle it on and check that hovered roles and champions leave the suggested pool and return when cleared. Your own hover is ignored so it does not block recommendations. Verify live picks replace the manual view, bans are hidden from suggestions, and no UI action sends a pick to League. Leaving select should restore the manual board.
 
+Slint embeds Oswald and Open Sans from `apps/frontend/public/fonts/` at build time. Neither font needs to be installed on Windows. Include `native/FONT-LICENSE.txt` with distributed executables.
+
 ## Visual baseline (offline)
 
 From `native/`, put v5 `current-patch.json` and `30-days.json` in `target/`. Optional `champion.json`, sprite sheets and `<champion id>.jpg` splash files go alongside them. Use the same assets for each comparison. No League connection is required.

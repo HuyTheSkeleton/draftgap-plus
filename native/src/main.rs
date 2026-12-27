@@ -18,7 +18,10 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     rc::Rc,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
     thread,
 };
 use ui::{DamageMix, Detail, DraftWindow, Metric, Pick, Portrait, Row};
@@ -26,6 +29,7 @@ use ui::{DamageMix, Detail, DraftWindow, Metric, Pick, Portrait, Row};
 enum Message {
     League(Event),
     Pickable(HashSet<String>),
+    GridFavorites(Vec<(String, usize)>),
     Loaded(Result<Data, String>),
     Icons(data::Portraits),
     Splash(String, bool, Option<image::RgbImage>),
@@ -81,6 +85,7 @@ struct Board {
     overrides: [Team; 2],
     event: Option<Event>,
     pickable: Option<HashSet<String>>,
+    grid_favorites: Vec<(String, usize)>,
     teams: [Team; 2],
     icons: HashMap<String, Portrait>,
     displayed: [Team; 2],
@@ -442,6 +447,7 @@ impl Board {
         w.set_enemies(side(1));
     }
     fn render(&mut self, w: &DraftWindow) {
+        let disabled = self.prefs.disable_league_client_integration;
         let bans = match &self.event {
             Some(Event::Draft {
                 allies,
@@ -449,6 +455,7 @@ impl Board {
                 hovers,
                 fixed,
                 bans,
+                ..
             }) => {
                 self.teams = [allies.clone(), enemies.clone()];
                 for i in 0..2 {
@@ -515,11 +522,13 @@ impl Board {
                 &[]
             }
         };
-        w.set_live(matches!(self.event, Some(Event::Draft { .. })));
-        w.set_connected(matches!(
-            self.event,
-            Some(Event::Lobby | Event::Draft { .. })
-        ));
+        if disabled {
+            w.set_connection("Disabled".into());
+        }
+        w.set_live(!disabled && matches!(self.event, Some(Event::Draft { .. })));
+        w.set_connected(
+            !disabled && matches!(self.event, Some(Event::Lobby | Event::Draft { .. })),
+        );
         if let (Some(data), Some(tx)) = (&self.data, &self.requests) {
             let mut visible = Vec::with_capacity(10);
             for (side, team) in self.displayed.iter().enumerate() {
@@ -594,6 +603,12 @@ impl Board {
             roster.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
             w.set_pool_count(pool.len() as i32);
             w.set_roster(model(roster));
+            let import_count = self
+                .grid_favorites
+                .iter()
+                .filter(|(key, role)| !self.prefs.pool[*role].contains(key))
+                .count();
+            w.set_import_count(import_count as i32);
             return;
         }
         if w.get_analysis() {
@@ -610,19 +625,23 @@ impl Board {
             .iter()
             .filter(|s| {
                 (role < 0 || role == s.role as i32)
-                    && !bans.contains(&s.key)
                     && (w.get_opponent()
                         || !self.prefs.pool_only
                         || self.prefs.pool[s.role].contains(&s.key))
                     && (query.is_empty() || self.search_names[&s.key].contains(&query))
             })
             .filter_map(|s| {
+                let banned = bans.contains(&s.key);
+                if banned && self.prefs.ban_placement == settings::Unavailable::Hidden {
+                    return None;
+                }
                 let unavailable = pickable.is_some_and(|ids| !ids.contains(&s.key));
                 if unavailable && self.prefs.unavailable == settings::Unavailable::Hidden {
                     return None;
                 }
                 Some(Row {
                     unavailable,
+                    banned,
                     duo: self.interaction(s.duo, team),
                     matchup: self.interaction(s.matchup, enemy),
                     favorite: self.prefs.pool[s.role].contains(&s.key),
@@ -635,16 +654,24 @@ impl Board {
                     positive: s.winrate >= baseline,
                     rate: percent(s.winrate),
                     winrate: s.winrate as f32,
+                    champions: percent(s.champions),
+                    champions_wr: s.champions as f32,
+                    matchups: percent(s.matchups),
+                    matchups_wr: s.matchups as f32,
+                    duos: percent(s.duos),
+                    duos_wr: s.duos as f32,
                 })
             })
             .collect();
         let playable_first =
             pickable.is_some() && self.prefs.unavailable == settings::Unavailable::Bottom;
+        let banned_last = self.prefs.ban_placement == settings::Unavailable::Bottom;
         let favorites_first = i == 0 && self.prefs.favorites_first;
-        if playable_first || favorites_first {
+        if playable_first || banned_last || favorites_first {
             rows.sort_by_key(|row| {
                 (
                     playable_first && row.unavailable,
+                    banned_last && row.banned,
                     favorites_first && !row.favorite,
                 )
             });
@@ -677,7 +704,10 @@ impl Board {
                 }
                 self.pickable = Some(ids);
             }
-            Message::League(event) => {
+            Message::League(mut event) => {
+                if self.prefs.disable_league_client_integration {
+                    event = Event::Offline;
+                }
                 if !matches!(event, Event::Draft { .. }) {
                     self.pickable = None;
                 }
@@ -693,7 +723,20 @@ impl Board {
                 if !only_hovers || w.get_analyze_hovers() {
                     w.set_preview_key(SharedString::new());
                 }
+                if !only_hovers {
+                    if let Event::Draft {
+                        next_ally_role: Some(role),
+                        ..
+                    } = &event
+                    {
+                        w.set_opponent(false);
+                        w.set_filter(*role as i32);
+                    }
+                }
                 self.event = Some(event);
+            }
+            Message::GridFavorites(favorites) => {
+                self.grid_favorites = favorites;
             }
             Message::Loaded(Ok(data)) => {
                 let suffix = if data.cached { " · cached" } else { "" };
@@ -807,13 +850,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     w.set_analyze_hovers(preferences.analyze_hovers);
     w.set_auto_minimize(preferences.auto_minimize);
+    w.set_disable_lcu(preferences.disable_league_client_integration);
     w.set_site_index(preferences.site_index() as i32);
     w.set_pool_only(preferences.pool_only);
     w.set_unavailable_mode(preferences.unavailable as i32);
+    w.set_ban_placement(preferences.ban_placement as i32);
     w.set_favorites_first(preferences.favorites_first);
+    w.set_show_advanced_winrates(preferences.show_advanced_winrates);
     w.set_risk(preferences.scoring.risk as i32);
     w.set_min_games(preferences.scoring.min_games as i32);
     w.set_ignore_winrates(preferences.scoring.ignore_champion_winrates);
+    let lcu_enabled = Arc::new(AtomicBool::new(
+        !preferences.disable_league_client_integration,
+    ));
     board.borrow_mut().prefs = preferences;
     board.borrow_mut().render(w);
     let weak = window.as_weak();
@@ -832,22 +881,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unzip();
     let state = board.clone();
     let weak = window.as_weak();
+    let lcu_enabled_save = lcu_enabled.clone();
     window.on_save_settings(move || {
         let w = weak.unwrap();
         let mut board = state.borrow_mut();
         let prefs = &mut board.prefs;
         prefs.analyze_hovers = w.get_analyze_hovers();
         prefs.auto_minimize = w.get_auto_minimize();
+        prefs.disable_league_client_integration = w.get_disable_lcu();
         prefs.site = SITES
             .get(w.get_site_index() as usize)
             .unwrap_or(&SITES[0])
             .to_string();
         prefs.pool_only = w.get_pool_only();
         prefs.unavailable = settings::Unavailable::from_index(w.get_unavailable_mode());
+        prefs.ban_placement = settings::Unavailable::from_index(w.get_ban_placement());
         prefs.favorites_first = w.get_favorites_first();
+        prefs.show_advanced_winrates = w.get_show_advanced_winrates();
         prefs.scoring.risk = w.get_risk() as usize;
         prefs.scoring.min_games = w.get_min_games() as u32;
         prefs.scoring.ignore_champion_winrates = w.get_ignore_winrates();
+        let disabled = prefs.disable_league_client_integration;
+        lcu_enabled_save.store(!disabled, Ordering::Relaxed);
         if let Some(tx) = &saves {
             if tx.send(prefs.clone()).is_err() {
                 w.set_save_error("Cannot save settings. Changes are temporary.".into());
@@ -855,7 +910,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else if w.get_save_error().is_empty() {
             w.set_save_error("No local settings folder. Changes are temporary.".into());
         }
+        if disabled {
+            board.event = Some(Event::Offline);
+            board.pickable = None;
+            board.overrides = Default::default();
+            clear_filters(&w);
+        }
         board.render(&w);
+    });
+    let state = board.clone();
+    let weak = window.as_weak();
+    window.on_import_favorites(move || {
+        let w = weak.unwrap();
+        {
+            let mut board = state.borrow_mut();
+            let favorites = std::mem::take(&mut board.grid_favorites);
+            for (key, role) in favorites {
+                if let Some(pool) = board.prefs.pool.get_mut(role) {
+                    pool.insert(key);
+                }
+            }
+        }
+        w.invoke_save_settings();
+    });
+    let weak = window.as_weak();
+    window.on_open_link(move |url| {
+        let url = url.to_string();
+        let weak = weak.clone();
+        thread::spawn(move || {
+            if webbrowser::open(&url).is_err() {
+                let _ = weak.upgrade_in_event_loop(|w| {
+                    w.set_notice("Couldn't open your default browser.".into());
+                });
+            }
+        });
     });
     let state = board.clone();
     let weak = window.as_weak();
@@ -965,9 +1053,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     sender.load();
     let pickable_sender = sender.clone();
+    let favorites_sender = sender.clone();
     league::watch(
+        lcu_enabled,
         move |event| sender.send(Message::League(event)),
         move |ids| pickable_sender.send(Message::Pickable(ids)),
+        move |favorites| favorites_sender.send(Message::GridFavorites(favorites)),
     );
     #[cfg(windows)]
     let result = desktop::run(&window, activation);
@@ -1431,6 +1522,7 @@ mod tests {
                 hovers: Default::default(),
                 fixed: [[false; 5]; 2],
                 bans: vec![],
+                next_ally_role: None,
             }),
         );
         let first = &original[0];
@@ -1610,6 +1702,7 @@ mod tests {
             ],
             fixed: [[true; 5]; 2],
             bans: vec!["14".into()],
+            next_ally_role: None,
         };
         board.manual = [
             ["86", "64", "103", "22", "412"],
@@ -1767,6 +1860,7 @@ mod tests {
         board.render(&w);
         let mut enemies = Team::default();
         enemies[0] = Some("238".into());
+        board.prefs.ban_placement = settings::Unavailable::Hidden;
         board.receive(
             &w,
             Message::League(Event::Draft {
@@ -1778,11 +1872,18 @@ mod tests {
                 ],
                 fixed: [[true; 5], [false; 5]],
                 bans: vec!["14".into()],
+                next_ally_role: None,
             }),
         );
         assert!(w.get_live());
         assert_eq!(w.get_enemies().row_data(2).unwrap().name, "Zed");
         assert!(w.get_rows().iter().all(|r| r.key != "14"));
+        board.prefs.ban_placement = settings::Unavailable::Bottom;
+        board.render(&w);
+        if let Some(index) = w.get_rows().iter().position(|r| r.key == "14") {
+            assert!(w.get_rows().row_data(index).unwrap().banned);
+            assert!(w.get_rows().iter().skip(index).all(|r| r.banned));
+        }
         assert!(w.get_allies().row_data(4).unwrap().hovering);
         assert!(board.teams[0][4].is_none());
         let (tx, rx) = mpsc::channel();

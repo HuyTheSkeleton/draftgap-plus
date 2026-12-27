@@ -13,13 +13,19 @@ Two optional switches in **Settings** are off by default:
 - **Minimize in game** minimizes the window when a match starts. DraftGap+ restores it when League reconnects to the lobby or a new draft, but only if the app minimized it. Manually restoring it during the game cancels that automatic restore. Launching the app during a match leaves it visible.
 - **Start with Windows** registers this executable for your Windows account at sign-in. It uses a separate `DraftGapPlusNative` entry, not the Tauri startup setting. Turn it off before moving or deleting a portable copy, then enable it from the new location if desired.
 
-## Settings and champion pools
+## Settings and favorites
 
 **Unavailable in live select** uses the local League client's pickable champion list, including any free rotation or temporary access allowed by that queue. It applies only to live ally suggestions, after ranking and tier assignment. **Bottom** (default) puts unpickable champions after playable ones, even when starred. **In place** keeps their usual order. Both dim unavailable rows. **Hidden** removes them from the list. The preference is saved, but the list is discarded when select ends. If League returns no usable list, normal suggestions remain visible. Manual drafts and opponent suggestions are unaffected.
 
-Star a recommendation or open Settings to edit any champion's pool membership for each role. My pool limits ally suggestions to starred champion-role combinations. Favorites first pins them above other ally picks while keeping their original tiers. Neither option changes opponent recommendations, draft scoring, bans, or filled-role exclusions. Minimum games means the weekly estimate from the last 30 days, not the current patch game count. Lower risk puts more weight on prior expectations. Ignoring base winrates leaves matchup and duo effects active for both sides.
+**Banned suggestions** controls where champions banned in live select appear. **Bottom** (default, matching the Tauri app) puts them after other rows and dims them, **In place** keeps their usual order and dims them, and **Hidden** removes them. Bans never affect scoring or tiers.
 
-Scoring, pool, hover analysis, and stats site preferences save automatically to `%LOCALAPPDATA%\DraftGapPlus\settings.json`, separate from the dataset cache and the original Tauri preferences. If the file cannot be read, the app uses defaults without overwriting it. Move the damaged file aside and restart to save again.
+**Advanced winrates** (on by default, matching the Tauri app) shows the Champions, Matchups and Duos component winrates in the recommendation table. Turning it off shows the native pair highlights instead: each candidate's largest adjusted duo and opponent effect by absolute magnitude.
+
+Star a recommendation or open Settings to edit any champion's favorites for each role. Favorites only limits ally suggestions to starred champion-role combinations. Favorites first pins them above other ally picks while keeping their original tiers. Neither option changes opponent recommendations, draft scoring, bans, or filled-role exclusions. Minimum games means the weekly estimate from the last 30 days, not the current patch game count. Lower risk puts more weight on prior expectations. Ignoring base winrates leaves matchup and duo effects active for both sides.
+
+**League client integration** can be turned off in Settings to stop all League discovery and session requests. While off, the header shows **Disabled** and the manual board stays usable. **Import favorites** appears in Settings when the League client reports favorite positions on its champion grid; it adds those champion-role pairs to your favorites.
+
+Scoring, favorites, hover analysis, banned/unavailable placement, advanced winrates, League client integration, and stats site preferences save automatically to `%LOCALAPPDATA%\DraftGapPlus\settings.json`, separate from the dataset cache and the original Tauri preferences. If the file cannot be read, the app uses defaults without overwriting it. Move the damaged file aside and restart to save again.
 
 The app downloads the public v5 patch and 30-day datasets from bucket.draftgap.com and portrait sheets and on-demand champion splash images from Riot Data Dragon. Art requests include the champion ID, not League credentials or summoner names. Files are cached in `%LOCALAPPDATA%\DraftGapPlus\native-v5`. Cached datasets are refreshed on launch after one hour, with fallback to saved copies if a refresh fails. League discovery checks for the client process every five seconds while offline, using PowerShell and CIM to connect. Session requests go only to the local client.
 
@@ -48,23 +54,23 @@ Select a role to move the champion or swap it with another locked pick. During l
 
 ## Matchups, duos and scaling
 
-The recommendation table shows each candidate’s largest adjusted duo and opponent effect by absolute magnitude. Numbers are percentage points relative to neutral, not raw pair winrates. Green and red mark effects of at least one point; smaller effects stay muted. A dash means no observed pair. Hover a row for champion names, or use Preview for the full breakdown.
+With **Advanced winrates** on, the recommendation table shows the Champions, Matchups and Duos component winrates. With it off, the table shows each candidate’s largest adjusted duo and opponent effect by absolute magnitude. Pair numbers are percentage points relative to neutral, not raw pair winrates. Green and red mark effects of at least one point; smaller effects stay muted. A dash means no observed pair. Hover a row for champion names, or use Preview for the full breakdown.
 
 Draft Analysis → Scaling compares the two lineups across five game durations. Each series measures the team's relative strength at that duration against its own baseline (50% neutral). The curves are not complementary win probabilities. A missing point indicates insufficient historical data for the lineup. Previews, role changes and hover analysis affect the chart without changing the League client.
 
 ## Smoke test
 
-Click Ally Mid, search for Ahri and click her row. Check that Mid and Ahri disappear from ally recommendations and both winrates update. Choose Opponent Mid and pick Zed. Compare rankings, remove picks with × and reset. With LoLalytics selected, Ahri’s Build link should open `https://lolalytics.com/lol/ahri/build/?lane=middle`.
+Click Ally Mid, search for Ahri and click her row. Check that Mid and Ahri disappear from ally recommendations and both winrates update. Choose Opponent Mid and pick Zed. Compare rankings, remove picks with × and reset. With LoLTheory selected (the default), Ahri’s Build link should open `https://loltheory.gg/lol/champion/ahri/build-runes/middle`; with LoLalytics selected it opens `https://lolalytics.com/lol/ahri/build/?lane=middle`.
 
 Open Draft Analysis to compare champions, duos and matchups from either team's perspective. The red, blue and white bars show the current lineup's physical, magic and true damage shares. Preview a recommendation to include it in analysis only. The sidebars stay on the actual draft. Live draft changes clear previews. Pair impact is the adjusted winrate relative to 50% after accounting for individual strength, not the raw pair winrate. Pair game counts average the two reported directions.
 
 Draft Analysis → Insights flags damage skew, solo matchups, bot synergy, difficult drafts and early-to-late scaling for the selected side. These are provisional while the teams are incomplete. Previewing a pick also updates the insights.
 
-With League running, enter champion select. Other players’ eligible intents appear with a HOVER badge. Analyze hovers defaults to Off: only locks affect scoring. Toggle it on and check that hovered roles and champions leave the suggested pool and return when cleared. Your own hover is ignored so it does not block recommendations. Verify live picks replace the manual view, bans are hidden from suggestions, and no UI action sends a pick to League. Leaving select should restore the manual board.
+With League running, enter champion select. Other players’ eligible intents appear with a HOVER badge. Analyze hovers defaults to Off: only locks affect scoring. Toggle it on and check that hovered roles and champions leave the suggested pool and return when cleared. Your own hover is ignored so it does not block recommendations. When it is an ally’s turn, the next open ally role is selected automatically. Verify live picks replace the manual view, bans follow the Banned suggestions setting, and no UI action sends a pick to League. Leaving select should restore the manual board.
 
 Select an empty `PICK` card to filter by role. Click a locked champion or its role icon to inspect the pick and change its role locally. Hover a card to reveal Build and, in manual drafts only, × to remove. Grayscale artwork and a HOVER label distinguish tentative picks. Portraits stand in for missing splash art.
 
-The header gear opens Settings. Use the three-dot menu to select the build site or view keyboard shortcuts (`F1`). `Esc` dismisses the menu. The update date refers to the current patch dataset, not the application.
+The header gear opens Settings. Use the three-dot menu to select the build site, open the FAQ, contact the author, visit LeagueOfItems or Donate, or view keyboard shortcuts (`F1`). `Esc` dismisses the menu. The update date refers to the current patch dataset, not the application.
 
 Slint embeds Oswald and Open Sans from `apps/frontend/public/fonts/` at build time. Neither font needs to be installed on Windows. Include `native/FONT-LICENSE.txt` with distributed executables.
 

@@ -2,6 +2,10 @@ use reqwest::{blocking::Client, redirect, Certificate, StatusCode};
 use serde::Deserialize;
 use std::{
     collections::HashSet,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -20,14 +24,17 @@ pub enum Event {
         hovers: [crate::draft::Team; 2],
         fixed: [[bool; 5]; 2],
         bans: Vec<String>,
+        next_ally_role: Option<usize>,
     },
 }
 
 /// Delivers the initial state and subsequent changes on a worker thread.
 /// Returning false from the callback stops the worker.
 pub fn watch(
+    enabled: Arc<AtomicBool>,
     send: impl Fn(Event) -> bool + Send + 'static,
     send_pickable: impl Fn(HashSet<String>) -> bool + Send + 'static,
+    send_favorites: impl Fn(Vec<(String, usize)>) -> bool + Send + 'static,
 ) {
     thread::spawn(move || {
         let Ok(client) = client() else {
@@ -43,8 +50,21 @@ pub fn watch(
             send(event.clone())
         };
         loop {
+            if !enabled.load(Ordering::Relaxed) {
+                if !publish(&Event::Offline) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(500));
+                continue;
+            }
             if let Some(lcu) = discover() {
-                if !lcu.follow(&client, &mut publish, &send_pickable) {
+                if !lcu.follow(
+                    &client,
+                    &enabled,
+                    &mut publish,
+                    &send_pickable,
+                    &send_favorites,
+                ) {
                     return;
                 }
             }
@@ -55,6 +75,9 @@ pub fn watch(
                     return;
                 }
                 while game_running() {
+                    if !enabled.load(Ordering::Relaxed) {
+                        break;
+                    }
                     thread::sleep(Duration::from_secs(5));
                 }
             } else {
@@ -117,14 +140,20 @@ impl Connection {
     fn follow(
         &self,
         client: &Client,
+        enabled: &AtomicBool,
         publish: &mut impl FnMut(&Event) -> bool,
         send_pickable: &impl Fn(HashSet<String>) -> bool,
+        send_favorites: &impl Fn(Vec<(String, usize)>) -> bool,
     ) -> bool {
         let mut lookup = PickableLookup::default();
         let mut stream = events::subscribe(self);
         let mut retry = Instant::now() + Duration::from_secs(30);
         let mut current = self.poll(client);
+        let mut favorites_fetched = false;
         while let Some(event) = current {
+            if !enabled.load(Ordering::Relaxed) {
+                return true;
+            }
             // Session deletion also occurs on a dodge. Only a running match
             // should release the socket and put the worker into standby.
             if matches!(event, Event::Lobby) && game_running() {
@@ -132,6 +161,18 @@ impl Connection {
             }
             if !publish(&event) {
                 return false;
+            }
+            if matches!(event, Event::Draft { .. }) {
+                if !favorites_fetched {
+                    favorites_fetched = true;
+                    if let Some(favorites) = self.grid_favorites(client) {
+                        if !send_favorites(favorites) {
+                            return false;
+                        }
+                    }
+                }
+            } else {
+                favorites_fetched = false;
             }
             if !matches!(event, Event::Draft { .. }) {
                 lookup = PickableLookup::default();
@@ -179,6 +220,22 @@ impl Connection {
             return None;
         }
         parse_pickable(&response.bytes().ok()?)
+    }
+
+    fn grid_favorites(&self, client: &Client) -> Option<Vec<(String, usize)>> {
+        let response = client
+            .get(format!(
+                "https://127.0.0.1:{}/lol-champ-select/v1/all-grid-champions",
+                self.port
+            ))
+            .basic_auth("riot", Some(&self.token))
+            .timeout(Duration::from_millis(500))
+            .send()
+            .ok()?;
+        if response.status() != StatusCode::OK {
+            return None;
+        }
+        parse_grid_favorites(&response.bytes().ok()?)
     }
 
     fn poll(&self, client: &Client) -> Option<Event> {
@@ -234,6 +291,31 @@ fn parse_pickable(bytes: &[u8]) -> Option<HashSet<String>> {
         .map(|id| id.to_string())
         .collect();
     (!ids.is_empty()).then_some(ids)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GridChampion {
+    id: i64,
+    #[serde(default)]
+    positions_favorited: Vec<String>,
+}
+
+fn parse_grid_favorites(bytes: &[u8]) -> Option<Vec<(String, usize)>> {
+    let champions: Vec<GridChampion> = serde_json::from_slice(bytes).ok()?;
+    let favorites: Vec<_> = champions
+        .into_iter()
+        .filter(|champion| champion.id > 0)
+        .flat_map(|champion| {
+            let key = champion.id.to_string();
+            champion
+                .positions_favorited
+                .into_iter()
+                .filter_map(|position| role(&position).map(|role| (key.clone(), role)))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    (!favorites.is_empty()).then_some(favorites)
 }
 
 fn game_running() -> bool {
@@ -345,6 +427,10 @@ struct Action {
     completed: bool,
     #[serde(rename = "championId")]
     champion_id: Option<i64>,
+    #[serde(rename = "actorCellId")]
+    actor_cell_id: Option<i64>,
+    #[serde(rename = "isAllyAction")]
+    is_ally_action: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -401,7 +487,25 @@ fn parse_session(bytes: &[u8]) -> Option<Event> {
     Some(session_event(serde_json::from_slice(bytes).ok()?))
 }
 
+fn next_ally_pick_role(session: &Session) -> Option<usize> {
+    let action = session
+        .actions
+        .iter()
+        .flatten()
+        .find(|action| action.kind == "pick" && !action.completed)?;
+    if action.is_ally_action != Some(true) {
+        return None;
+    }
+    let cell = action.actor_cell_id?;
+    session
+        .my_team
+        .iter()
+        .find(|player| player.cell_id == Some(cell))
+        .and_then(|player| player.assigned_position.as_deref().and_then(role))
+}
+
 fn session_event(session: Session) -> Event {
+    let next_ally_role = next_ally_pick_role(&session);
     let mut bans: Vec<_> = session
         .actions
         .into_iter()
@@ -433,6 +537,7 @@ fn session_event(session: Session) -> Event {
         hovers: [ally_hovers, enemy_hovers],
         fixed: [ours, theirs],
         bans: bans.into_iter().map(|id| id.to_string()).collect(),
+        next_ally_role,
     }
 }
 
@@ -557,8 +662,62 @@ mod tests {
                     [false, true, false, false, false]
                 ],
                 bans: vec![],
+                next_ally_role: None,
             })
         );
+    }
+
+    #[test]
+    fn reports_the_next_ally_pick_role_only_for_ally_turns() {
+        let event = parse_session(
+            br#"{
+                "myTeam": [
+                    {"cellId": 1, "assignedPosition": "middle"},
+                    {"cellId": 2, "assignedPosition": "top"}
+                ],
+                "theirTeam": [],
+                "actions": [[
+                    {"type":"pick", "completed":true, "actorCellId":1, "isAllyAction":true, "championId":1},
+                    {"type":"pick", "completed":false, "actorCellId":2, "isAllyAction":true, "championId":0}
+                ]]
+            }"#,
+        );
+        let Some(Event::Draft { next_ally_role, .. }) = event else {
+            panic!("expected draft")
+        };
+        assert_eq!(next_ally_role, Some(0));
+
+        let event = parse_session(
+            br#"{
+                "myTeam": [{"cellId": 1, "assignedPosition": "middle"}],
+                "theirTeam": [],
+                "actions": [[
+                    {"type":"pick", "completed":false, "actorCellId": 9, "isAllyAction": false, "championId": 0}
+                ]]
+            }"#,
+        );
+        let Some(Event::Draft { next_ally_role, .. }) = event else {
+            panic!("expected draft")
+        };
+        assert_eq!(next_ally_role, None);
+    }
+
+    #[test]
+    fn parses_favorite_positions_from_the_lcu_grid() {
+        let favorites = parse_grid_favorites(
+            br#"[
+                {"id": 103, "positionsFavorited": ["middle", "top"]},
+                {"id": 238, "positionsFavorited": ["middle"]},
+                {"id": 0, "positionsFavorited": ["top"]},
+                {"id": 1, "positionsFavorited": ["unknown"]}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            favorites,
+            vec![("103".into(), 2), ("103".into(), 0), ("238".into(), 2)]
+        );
+        assert!(parse_grid_favorites(b"[]").is_none());
     }
 
     #[test]

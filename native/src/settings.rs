@@ -27,7 +27,7 @@ impl Unavailable {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
     pub scoring: Scoring,
@@ -36,8 +36,30 @@ pub struct Settings {
     pub favorites_first: bool,
     pub pool_only: bool,
     pub unavailable: Unavailable,
+    pub ban_placement: Unavailable,
+    pub show_advanced_winrates: bool,
+    pub disable_league_client_integration: bool,
     pub site: String,
     pub pool: [BTreeSet<String>; 5],
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            scoring: Scoring::default(),
+            analyze_hovers: false,
+            auto_minimize: false,
+            favorites_first: false,
+            pool_only: false,
+            unavailable: Unavailable::Bottom,
+            ban_placement: Unavailable::Bottom,
+            show_advanced_winrates: true,
+            disable_league_client_integration: false,
+            // Match the Tauri app's default build site.
+            site: "LoLTheory".into(),
+            pool: Default::default(),
+        }
+    }
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -149,6 +171,10 @@ mod tests {
         assert_eq!(legacy.scoring, Scoring::default());
         assert!(!legacy.auto_minimize);
         assert_eq!(legacy.unavailable, Unavailable::Bottom);
+        assert_eq!(legacy.ban_placement, Unavailable::Bottom);
+        assert!(legacy.show_advanced_winrates);
+        assert!(!legacy.disable_league_client_integration);
+        assert_eq!(legacy.site, "LoLTheory");
         fs::write(&path, b"invalid").unwrap();
         assert!(Settings::load(&path).is_err());
         fs::remove_file(path).unwrap();

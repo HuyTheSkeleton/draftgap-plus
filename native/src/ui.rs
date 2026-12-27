@@ -1,6 +1,6 @@
 slint::slint! {
     #[edition = "1.19"]
-    import { LineEdit, ListView, Palette } from "std-widgets.slint";
+    import { LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
     import "../../apps/frontend/public/fonts/Oswald-VariableFont_wght.ttf";
     import "../../apps/frontend/public/fonts/OpenSans-VariableFont_wdth,wght.ttf";
 
@@ -38,7 +38,7 @@ slint::slint! {
     export struct Insight { title: string, message: string, direction: int }
     export struct PairMark { name: string, icon: Portrait, effect: string, exact: string, direction: int }
     export struct ScalePoint { valid: bool, fraction: float, label: string }
-    export struct Row { key: string, slot: int, pick: Pick, tier: string, games: string, delta: string, rate: string, winrate: float, positive: bool, favorite: bool, unavailable: bool, duo: PairMark, matchup: PairMark }
+    export struct Row { key: string, slot: int, pick: Pick, tier: string, games: string, delta: string, rate: string, winrate: float, positive: bool, favorite: bool, unavailable: bool, banned: bool, champions: string, champions_wr: float, matchups: string, matchups_wr: float, duos: string, duos_wr: float, duo: PairMark, matchup: PairMark }
     export struct PoolEntry { key: string, name: string, icon: Portrait, favorite: bool }
 
     export struct DamageMix { physical: float, magic: float, legend: string }
@@ -203,6 +203,7 @@ slint::slint! {
         in property <bool> star-hover;
         in property <bool> show-games;
         in property <bool> show-delta;
+        in property <bool> show-advanced: false;
         spacing: 6px;
         Label { width: 34px; horizontal-alignment: center; font-size: 20px;
             text: root.header ? "" : root.entry.favorite ? "★" : "☆";
@@ -225,10 +226,13 @@ slint::slint! {
                 font-size: root.header ? Theme.small : Theme.heading; color: root.header ? Theme.muted : Theme.text;
             }
         }
-        if root.header : Label { width: 76px; text: "MATCHUPS"; horizontal-alignment: right; font-size: Theme.small; color: Theme.muted; }
-        if !root.header : PairCell { mark: root.entry.matchup; }
-        if root.header : Label { width: 76px; text: "DUOS"; horizontal-alignment: right; font-size: Theme.small; color: Theme.muted; }
-        if !root.header : PairCell { mark: root.entry.duo; }
+        if root.show-advanced : Label { width: 70px; text: root.header ? "CHAMPIONS" : root.entry.champions; horizontal-alignment: right; font-size: root.header ? Theme.small : Theme.normal; color: root.header ? Theme.muted : Theme.rating(root.entry.champions_wr); }
+        if root.show-advanced : Label { width: 70px; text: root.header ? "MATCHUPS" : root.entry.matchups; horizontal-alignment: right; font-size: root.header ? Theme.small : Theme.normal; color: root.header ? Theme.muted : Theme.rating(root.entry.matchups_wr); }
+        if root.show-advanced : Label { width: 70px; text: root.header ? "DUOS" : root.entry.duos; horizontal-alignment: right; font-size: root.header ? Theme.small : Theme.normal; color: root.header ? Theme.muted : Theme.rating(root.entry.duos_wr); }
+        if !root.show-advanced && root.header : Label { width: 76px; text: "VS"; horizontal-alignment: right; font-size: Theme.small; color: Theme.muted; }
+        if !root.show-advanced && !root.header : PairCell { mark: root.entry.matchup; }
+        if !root.show-advanced && root.header : Label { width: 76px; text: "WITH"; horizontal-alignment: right; font-size: Theme.small; color: Theme.muted; }
+        if !root.show-advanced && !root.header : PairCell { mark: root.entry.duo; }
         if root.show-games : Label { width: 78px; text: root.header ? "GAMES" : root.entry.games; horizontal-alignment: right; color: Theme.muted; font-size: root.header ? Theme.small : Theme.normal; }
         if root.show-delta : Label { width: 70px; text: root.header ? "DELTA" : root.entry.delta; horizontal-alignment: right; color: root.header ? Theme.muted : root.entry.positive ? Theme.gain : Theme.loss; font-size: root.header ? Theme.small : Theme.normal; }
         Label { width: 68px; text: root.header ? "WINRATE" : root.entry.rate; horizontal-alignment: right; color: root.header ? Theme.muted : Theme.rating(root.entry.winrate); font-size: root.header ? Theme.small : Theme.heading; }
@@ -352,6 +356,7 @@ slint::slint! {
         in-out property <int> selected-row: -1;
         property <int> search-request;
         in-out property <bool> shortcuts-open;
+        in-out property <bool> faq-open;
         in-out property <bool> options-open;
         in property <string> app-version;
         in property <string> updated;
@@ -369,8 +374,12 @@ slint::slint! {
         }
         function choose-option(index: int) {
             root.options-open = false;
-            if index == root.sites.length { root.shortcuts-open = true; }
-            else { root.site-index = index; root.save-settings(); }
+            if index < root.sites.length { root.site-index = index; root.save-settings(); }
+            else if index == root.sites.length { root.faq-open = true; keys.focus(); }
+            else if index == root.sites.length + 1 { root.open-link("mailto:vigovlugt+draftgap@gmail.com"); }
+            else if index == root.sites.length + 2 { root.open-link("https://leagueofitems.com"); }
+            else if index == root.sites.length + 3 { root.open-link("https://www.buymeacoffee.com/vigovlugt"); }
+            else { root.shortcuts-open = true; keys.focus(); }
         }
         function close-settings() {
             // A settings change may reorder or remove the highlighted suggestion.
@@ -399,6 +408,7 @@ slint::slint! {
         in property <[Insight]> insights;
         in-out property <bool> analyze-hovers: false;
         in-out property <bool> auto-minimize;
+        in-out property <bool> disable-lcu;
         in property <bool> game-minimized;
         in property <bool> windows-desktop;
         in property <bool> startup-enabled;
@@ -408,7 +418,9 @@ slint::slint! {
         in-out property <bool> settings-open;
         in-out property <bool> pool-only;
         in-out property <int> unavailable-mode;
+        in-out property <int> ban-placement;
         in-out property <bool> favorites-first;
+        in-out property <bool> show-advanced-winrates: true;
         in-out property <bool> ignore-winrates;
         in-out property <int> risk: 2;
         in-out property <int> min-games: 7500;
@@ -418,7 +430,10 @@ slint::slint! {
         in property <[PoolEntry]> roster;
         in property <string> save-error;
         in property <int> pool-count;
+        in property <int> import-count;
         callback save-settings();
+        callback import-favorites();
+        callback open-link(string);
         callback favorite(string,int);
         in property <string> preview-title;
         in-out property <bool> analysis;
@@ -497,22 +512,26 @@ slint::slint! {
         function shortcut(event: KeyEvent) -> EventResult {
             if event.modifiers.alt || event.modifiers.meta { return reject; }
             if event.text == Key.F1 {
-                if !event.repeat { root.options-open = false; root.shortcuts-open = !root.shortcuts-open; keys.focus(); }
+                if !event.repeat { root.options-open = false; root.faq-open = false; root.shortcuts-open = !root.shortcuts-open; keys.focus(); }
                 return accept;
             }
-            if event.text == Key.F10 && !root.settings-open && !root.shortcuts-open {
+            if event.text == Key.F10 && !root.settings-open && !root.shortcuts-open && !root.faq-open {
                 if !event.repeat { root.menu-index = root.site-index; root.options-open = !root.options-open; keys.focus(); }
                 return accept;
             }
             if root.options-open {
                 if event.text == Key.Escape { root.options-open = false; }
-                else if event.text == Key.DownArrow { root.menu-index = mod(root.menu-index + 1, root.sites.length + 1); }
-                else if event.text == Key.UpArrow { root.menu-index = mod(root.menu-index + root.sites.length, root.sites.length + 1); }
+                else if event.text == Key.DownArrow { root.menu-index = mod(root.menu-index + 1, root.sites.length + 5); }
+                else if event.text == Key.UpArrow { root.menu-index = mod(root.menu-index + root.sites.length + 4, root.sites.length + 5); }
                 else if event.text == Key.Return && !event.repeat { root.choose-option(root.menu-index); }
                 return accept;
             }
             if root.shortcuts-open {
                 if event.text == Key.Escape { root.shortcuts-open = false; }
+                return accept;
+            }
+            if root.faq-open {
+                if event.text == Key.Escape { root.faq-open = false; }
                 return accept;
             }
             if event.text == Key.Escape {
@@ -787,13 +806,14 @@ slint::slint! {
                             }
                             press => {root.filter = i - 1; root.refresh();}
                         }
-                        if !root.opponent : Chip { width: 84px; caption: "★  My pool"; active: root.pool-only; accent: Theme.gold; press => {root.pool-only = !root.pool-only; root.save-settings();} }
+                        if !root.opponent : Chip { width: 96px; caption: "★  Favorites"; active: root.pool-only; accent: Theme.gold; press => {root.pool-only = !root.pool-only; root.save-settings();} }
                         Chip { width: 46px; caption: "Ally"; active: !root.opponent; press => {root.select-side(false,-1);} }
                         Chip { width: 78px; caption: "Opponent"; active: root.opponent; accent: Theme.opponent; press => {root.select-side(true,-1);} }
                     }
                     Rectangle {
                         height: 28px;
                         headings := DraftColumns { x: 0px; width: parent.width - 14px; header: true;
+                            show-advanced: root.show-advanced-winrates;
                             show-games: root.width >= 1330px; show-delta: root.width >= 1140px;
                         }
                         Rectangle { height: 1px; y: parent.height - 1px; background: Theme.border; }
@@ -802,7 +822,7 @@ slint::slint! {
                         vertical-stretch: 1;
                         if root.rows.length == 0 : VerticalLayout {
                             alignment: center; spacing: 12px;
-                            Label { text: !root.ready ? root.notice : root.pool-only && !root.opponent ? "No eligible favorites. Turn off My pool or edit your pool in Settings." : "No eligible picks. Try another role or team."; wrap: word-wrap; horizontal-alignment: center; }
+                            Label { text: !root.ready ? root.notice : root.pool-only && !root.opponent ? "No eligible favorites. Turn off Favorites only or edit your favorites in Settings." : "No eligible picks. Try another role or team."; wrap: word-wrap; horizontal-alignment: center; }
                             if root.failed : Chip { caption: "Retry download"; press => {root.retry();} }
                         }
                         ListView {
@@ -813,18 +833,19 @@ slint::slint! {
                                 property <bool> selected: root.selected-row == i;
                                 property <bool> hovered: hit.has-hover || star.has-hover || preview.hovered;
                                 property <color> accent: root.opponent ? Theme.opponent : Theme.ally;
-                                opacity: row.unavailable ? 0.55 : 1;
+                                opacity: row.unavailable || row.banned ? 0.55 : 1;
                                 height: 46px; background: selected ? accent.with-alpha(0.2) : hovered ? Theme.surface : mod(i,2)==0 ? Theme.primary : Theme.background;
                                 animate background { duration: Theme.feedback; easing: ease-out; }
                                 if selected : Rectangle { x: 0px; width: 3px; background: parent.accent; }
                                 DraftColumns { x: 0px; width: headings.width; entry: row;
                                     reveal: parent.selected || parent.hovered; star-hover: star.has-hover;
+                                    show-advanced: root.show-advanced-winrates;
                                     show-games: headings.show-games; show-delta: headings.show-delta;
                                 }
                                 star := TouchArea { x: 0px; width: 37px; mouse-cursor: pointer; clicked => {root.favorite(row.key,row.slot);} }
                                 hit := TouchArea { x: star.width; width: preview.x - self.x; mouse-cursor: pointer;
                                     changed has-hover => {
-                                        root.hover-note = self.has-hover ? row.pick.name + (row.unavailable ? " · Not pickable" : "") + " · " + row.games + " games · Δ " + row.delta
+                                        root.hover-note = self.has-hover ? row.pick.name + (row.unavailable ? " · Not pickable" : "") + (row.banned ? " · Banned" : "") + " · " + row.games + " games · Δ " + row.delta
                                             + (row.duo.name == "" ? "" : " · With " + row.duo.name + " " + row.duo.exact)
                                             + (row.matchup.name == "" ? "" : " · Vs " + row.matchup.name + " " + row.matchup.exact) : "";
                                     }
@@ -846,14 +867,14 @@ slint::slint! {
                 }
             }
         }
-        if !root.settings-open && !root.options-open && !root.shortcuts-open && (gear.hovered || more.hovered) : HoverTip {
-            x: root.width - self.width - 10px; y: 54px; caption: gear.hovered ? "Settings · Ctrl+," : "Build site and shortcuts · F10";
+        if !root.settings-open && !root.options-open && !root.shortcuts-open && !root.faq-open && (gear.hovered || more.hovered) : HoverTip {
+            x: root.width - self.width - 10px; y: 54px; caption: gear.hovered ? "Settings · Ctrl+," : "Build site, links and shortcuts · F10";
         }
         if root.settings-open : Rectangle {
             background: #000000aa;
             TouchArea { clicked => { root.close-settings(); } }
             Rectangle {
-                width: 680px; height: min(root.height - 32px, 700px);
+                width: 680px; height: min(root.height - 16px, 760px);
                 background: Theme.primary; border-width: 1px; border-color: Theme.border; border-radius: 8px;
                 accessible-role: groupbox; accessible-label: "Draft settings";
                 TouchArea {}
@@ -874,6 +895,7 @@ slint::slint! {
                         text: base.highlighted ? "Include individual champion strength in draft ratings."
                             : hovers.highlighted ? "Include other players’ hovers in live analysis. Your own hover is ignored."
                             : favorites.highlighted ? "Show favorites first for allies only. Scores and tiers stay the same."
+                            : advanced.highlighted ? "Show component winrates (Champions, Matchups, Duos) in the draft table."
                             : "Lower risk gives less weight to results from small samples.";
                     }
                     HorizontalLayout { height: 32px; spacing: 6px;
@@ -886,6 +908,7 @@ slint::slint! {
                         base := SettingButton { caption: root.ignore-winrates ? "Base winrates: Off" : "Base winrates: On"; active: !root.ignore-winrates; press => {root.ignore-winrates = !root.ignore-winrates; root.save-settings();} }
                         hovers := SettingButton { caption: root.analyze-hovers ? "Analyze hovers: On" : "Analyze hovers: Off"; active: root.analyze-hovers; press => {root.analyze-hovers = !root.analyze-hovers; root.preview-key = ""; root.save-settings();} }
                         favorites := SettingButton { caption: root.favorites-first ? "Favorites first: On" : "Favorites first: Off"; active: root.favorites-first; press => {root.favorites-first = !root.favorites-first; root.save-settings();} }
+                        advanced := SettingButton { caption: root.show-advanced-winrates ? "Advanced winrates: On" : "Advanced winrates: Off"; active: root.show-advanced-winrates; press => {root.show-advanced-winrates = !root.show-advanced-winrates; root.save-settings();} }
                     }
                     HorizontalLayout { height: 32px; spacing: 6px;
                         Label { text: "Unavailable in live select"; width: 178px; }
@@ -893,16 +916,26 @@ slint::slint! {
                             caption: mode; active: root.unavailable-mode == i; press => {root.unavailable-mode = i; root.save-settings();}
                         }
                     }
+                    HorizontalLayout { height: 32px; spacing: 6px;
+                        Label { text: "Banned suggestions"; width: 178px; }
+                        for mode[i] in ["Bottom", "In place", "Hidden"] : SettingButton {
+                            caption: mode; active: root.ban-placement == i; press => {root.ban-placement = i; root.save-settings();}
+                        }
+                    }
                     if root.windows-desktop : HorizontalLayout { height: 32px; spacing: 6px;
                         SettingButton { caption: root.auto-minimize ? "Minimize in game: On" : "Minimize in game: Off"; active: root.auto-minimize; press => {root.auto-minimize = !root.auto-minimize; root.save-settings();} }
                         SettingButton { caption: root.startup-busy ? "Checking startup…" : root.startup-enabled ? "Start with Windows: On" : "Start with Windows: Off"; active: root.startup-enabled; press => {if !root.startup-busy {root.toggle-startup();}} }
                     }
+                    HorizontalLayout { height: 32px; spacing: 6px;
+                        SettingButton { caption: root.disable-lcu ? "League client integration: Off" : "League client integration: On"; active: !root.disable-lcu; press => {root.disable-lcu = !root.disable-lcu; root.save-settings();} }
+                        if root.import-count > 0 : SettingButton { caption: "Import " + root.import-count + " favorites"; press => {root.import-favorites();} }
+                    }
                     if root.startup-error != "" : Label { text: root.startup-error; color: #ff907d; height: 20px; }
                     Rectangle { height: 1px; background: Theme.border; }
                     HorizontalLayout { height: 34px; spacing: 10px;
-                        Label { text: "CHAMPION POOL"; font-size: Theme.heading; font-weight: 700; }
+                        Label { text: "FAVORITE CHAMPIONS"; font-size: Theme.heading; font-weight: 700; }
                         Label { text: root.pool-count + " saved for this role"; color: Theme.gold; horizontal-alignment: right; }
-                        SettingButton { width: 150px; caption: root.pool-only ? "Pool only: On" : "Pool only: Off"; active: root.pool-only; accent: Theme.gold; press => {root.pool-only = !root.pool-only; root.save-settings();} }
+                        SettingButton { width: 150px; caption: root.pool-only ? "Favorites only: On" : "Favorites only: Off"; active: root.pool-only; accent: Theme.gold; press => {root.pool-only = !root.pool-only; root.save-settings();} }
                     }
                     HorizontalLayout { height: 32px; spacing: 5px;
                         for role[i] in ["Top", "Jungle", "Mid", "ADC", "Support"] : SettingButton {
@@ -929,7 +962,7 @@ slint::slint! {
                         }
                     }
                     Rectangle { vertical-stretch: 1;
-                        if root.roster.length == 0 : Label { text: root.ready ? "No champions match your search." : "Champion pool needs draft data."; horizontal-alignment: center; color: Theme.muted; }
+                        if root.roster.length == 0 : Label { text: root.ready ? "No champions match your search." : "Favorites need draft data."; horizontal-alignment: center; color: Theme.muted; }
                         pool-list := ListView {
                             property <int> selection;
                             for entry[i] in root.roster : Rectangle {
@@ -938,15 +971,15 @@ slint::slint! {
                                 HorizontalLayout { padding-left: 12px; padding-right: 15px; spacing: 10px;
                                     VerticalLayout { alignment: center; Avatar { width: 30px; height: 30px; icon: entry.icon; } }
                                     Label { text: entry.name.to-uppercase(); }
-                                    Label { text: entry.favorite ? "★  In pool" : "+  Add"; horizontal-alignment: right; color: entry.favorite ? Theme.gold : Theme.muted; }
+                                    Label { text: entry.favorite ? "★  Favorite" : "+  Add"; horizontal-alignment: right; color: entry.favorite ? Theme.gold : Theme.muted; }
                                 }
-                                accessible-role: button; accessible-label: entry.name + (entry.favorite ? " · Remove from pool" : " · Add to pool");
+                                accessible-role: button; accessible-label: entry.name + (entry.favorite ? " · Remove from favorites" : " · Add to favorites");
                                 accessible-action-default => {root.favorite(entry.key,root.pool-role);}
                                 toggle := TouchArea { mouse-cursor: pointer; clicked => {root.favorite(entry.key,root.pool-role);} }
                             }
                         }
                     }
-                    Label { height: 20px; text: pool-input.has-focus ? "↑ ↓  Select champion    ·    Enter  Add or remove from pool" : "Pool filters apply to ally suggestions only. Bans, filled roles and minimum games still apply."; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+                    Label { height: 20px; text: pool-input.has-focus ? "↑ ↓  Select champion    ·    Enter  Add or remove from favorites" : "Favorite filters apply to ally suggestions only. Bans, filled roles and minimum games still apply."; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
                 }
             }
         }
@@ -954,7 +987,7 @@ slint::slint! {
         if root.options-open : Rectangle {
             TouchArea { clicked => { root.options-open = false; } }
             Rectangle {
-                x: parent.width - self.width - 8px; y: 56px; width: 214px; height: 248px;
+                x: parent.width - self.width - 8px; y: 56px; width: 214px; height: 420px;
                 background: Theme.primary; border-width: 1px; border-color: Theme.border; border-radius: 5px;
                 TouchArea {}
                 VerticalLayout {
@@ -966,9 +999,21 @@ slint::slint! {
                         press => { root.choose-option(i); }
                     }
                     Rectangle { height: 1px; background: Theme.border; }
-                    FlatAction { caption: "Keyboard shortcuts · F1";
+                    FlatAction { caption: "FAQ";
                         background: self.hovered || root.menu-index == root.sites.length ? Theme.surface : transparent;
                         press => { root.choose-option(root.sites.length); } }
+                    FlatAction { caption: "Contact";
+                        background: self.hovered || root.menu-index == root.sites.length + 1 ? Theme.surface : transparent;
+                        press => { root.choose-option(root.sites.length + 1); } }
+                    FlatAction { caption: "LeagueOfItems";
+                        background: self.hovered || root.menu-index == root.sites.length + 2 ? Theme.surface : transparent;
+                        press => { root.choose-option(root.sites.length + 2); } }
+                    FlatAction { caption: "Donate";
+                        background: self.hovered || root.menu-index == root.sites.length + 3 ? Theme.surface : transparent;
+                        press => { root.choose-option(root.sites.length + 3); } }
+                    FlatAction { caption: "Keyboard shortcuts · F1";
+                        background: self.hovered || root.menu-index == root.sites.length + 4 ? Theme.surface : transparent;
+                        press => { root.choose-option(root.sites.length + 4); } }
                 }
             }
         }
@@ -999,6 +1044,39 @@ slint::slint! {
                     ] : HorizontalLayout {
                         Label { width: 148px; color: Theme.ally; font-weight: 600; text: item.key; }
                         Label { text: item.action; }
+                    }
+                }
+            }
+        }
+        if root.faq-open : Rectangle {
+            background: #00000099;
+            TouchArea { clicked => { root.faq-open = false; } }
+            Rectangle {
+                width: 640px; height: min(root.height - 40px, 620px);
+                background: Theme.primary; border-radius: 10px; border-width: 1px; border-color: Theme.border;
+                TouchArea {}
+                VerticalLayout {
+                    padding: 22px; spacing: 8px;
+                    HorizontalLayout {
+                        Label { text: "FAQ"; font-size: Theme.heading; font-weight: 700; }
+                        Chip { caption: "Close · Esc"; width: 94px; press => {root.faq-open = false;} }
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            spacing: 8px;
+                            Label { text: "WHAT IS DRAFTGAP?"; font-weight: 700; color: Theme.secondary; }
+                            Label { text: "DraftGap is a tool to help you pick the best champion for each situation. In the table, you can see all possible champions to pick, and their winrates when picked in this teamcomp."; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; }
+                            Label { text: "HOW DOES THIS WORK?"; font-weight: 700; color: Theme.secondary; }
+                            Label { text: "DraftGap analyzes base champion winrates, duos within each team, and every matchup between the two teams. It calculates the winrate of each team comp after picking a possible champion and shows this in the table."; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; }
+                            Label { text: "DOES DRAFTGAP HAVE ANY SHORTCOMINGS?"; font-weight: 700; color: Theme.secondary; }
+                            Label { text: "DraftGap is not perfect. Team comp identity (engage, poke) and damage composition are not used in the calculation, though damage shares are shown above each team winrate. The tool relies on data rather than opinions."; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; }
+                            Label { text: "WHERE IS THE DATA FROM?"; font-weight: 700; color: Theme.secondary; }
+                            Label { text: "The data are current Plat+ Lolalytics solo/duo winrates from all regions of the last 30 days. The data is updated every 24 hours."; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; }
+                            Label { text: "HOW DOES THE RISK LEVEL WORK?"; font-weight: 700; color: Theme.secondary; }
+                            Label { text: "The risk level controls how much to trust small sample sizes. Higher risk recommends duos and matchups with small samples, which can be inaccurate but may reveal strong niche options."; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; }
+                            Label { text: "Questions, feedback, bug reports or feature requests: vigovlugt+draftgap@gmail.com"; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; color: Theme.muted; }
+                        }
                     }
                 }
             }

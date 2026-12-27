@@ -8,6 +8,11 @@ Launching the native app again restores the existing window in your Windows sess
 
 On exit the app saves the normal window bounds and maximized state in `%LOCALAPPDATA%\DraftGapPlus\window.json`. Delete that file while the app is closed to reset the window placement.
 
+Two optional switches in **Settings** are off by default:
+
+- **Minimize in game** minimizes the window when a match starts. DraftGap+ restores it when League reconnects to the lobby or a new draft, but only if the app minimized it. Manually restoring it during the game cancels that automatic restore. Launching the app during a match leaves it visible.
+- **Start with Windows** registers this executable for your Windows account at sign-in. It uses a separate `DraftGapPlusNative` entry, not the Tauri startup setting. Turn it off before moving or deleting a portable copy, then enable it from the new location if desired.
+
 ## Settings and champion pools
 
 Star a recommendation or open Settings to edit any champion's pool membership for each role. My pool limits ally suggestions to starred champion-role combinations. Favorites first pins them above other ally picks while keeping their original tiers. Neither option changes opponent recommendations, draft scoring, bans, or filled-role exclusions. Minimum games means the weekly estimate from the last 30 days, not the current patch game count. Lower risk puts more weight on prior expectations. Ignoring base winrates leaves matchup and duo effects active for both sides.
@@ -17,6 +22,8 @@ Scoring, pool, hover analysis, and stats site preferences save automatically to 
 The app downloads the public v5 patch and 30-day datasets from bucket.draftgap.com and portrait sheets and on-demand champion splash images from Riot Data Dragon. Art requests include the champion ID, not League credentials or summoner names. Files are cached in `%LOCALAPPDATA%\DraftGapPlus\native-v5`. Cached datasets are refreshed on launch after one hour, with fallback to saved copies if a refresh fails. League discovery checks for the client process every five seconds while offline, using PowerShell and CIM to connect. Session requests go only to the local client.
 
 Live sync subscribes to champion-select session events over a read-only local WebSocket. After five quiet seconds in the lobby or two in champion select, it checks the current session over HTTPS. If the stream disconnects or misses a change, the app falls back to HTTPS polling (every second in the lobby, every 500 ms in select). It retries the subscription in the lobby after a 30-second cooldown.
+
+When champion select has ended and `League of Legends.exe` is running, the worker drops the session connection and checks the Windows process list every five seconds instead. It resumes discovery when the game exits. This standby behavior is independent of the minimize switch; the manual board stays usable.
 
 ## Run from the repository root
 

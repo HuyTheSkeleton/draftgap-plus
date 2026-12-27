@@ -1,4 +1,5 @@
 use crate::{settings, DraftWindow};
+use draftgap_native::league::Event;
 use serde::{Deserialize, Serialize};
 use slint::{
     winit_030::{
@@ -52,7 +53,85 @@ pub fn acquire() -> io::Result<Option<OwnedHandle>> {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum GameAction {
+    Minimize,
+    Restore,
+}
+
+fn game_action(
+    previous: Option<&Event>,
+    event: &Event,
+    enabled: bool,
+    owned: bool,
+    minimized: bool,
+) -> Option<GameAction> {
+    match event {
+        // Opening the app during an existing match is an explicit request to see it.
+        Event::InGame
+            if enabled
+                && !minimized
+                && matches!(
+                    previous,
+                    Some(Event::Lobby | Event::Draft { .. } | Event::Offline)
+                ) =>
+        {
+            Some(GameAction::Minimize)
+        }
+        Event::Lobby | Event::Draft { .. } if enabled && owned && minimized => {
+            Some(GameAction::Restore)
+        }
+        _ => None,
+    }
+}
+
+pub fn sync_game(app: &DraftWindow, previous: Option<&Event>, event: &Event) {
+    if !app.get_windows_desktop() || (!matches!(event, Event::InGame) && !app.get_game_minimized())
+    {
+        return;
+    }
+    let minimized = app
+        .window()
+        .with_winit_window(|w| w.is_minimized())
+        .flatten();
+    let Some(minimized) = minimized else { return };
+    match game_action(
+        previous,
+        event,
+        app.get_auto_minimize(),
+        app.get_game_minimized(),
+        minimized,
+    ) {
+        Some(GameAction::Minimize) => {
+            app.set_game_minimized(true);
+            app.window().set_minimized(true);
+        }
+        Some(GameAction::Restore) => restore(app.clone_strong()),
+        None => {}
+    }
+}
+
+#[test]
+fn match_window_respects_user_actions() {
+    use Event::{InGame, Lobby, Offline};
+    let start =
+        |previous, enabled, minimized| game_action(previous, &InGame, enabled, false, minimized);
+    assert_eq!(start(Some(&Lobby), true, false), Some(GameAction::Minimize));
+    assert_eq!(start(None, true, false), None);
+    assert_eq!(start(Some(&Lobby), false, false), None);
+    assert_eq!(start(Some(&Lobby), true, true), None);
+    assert_eq!(game_action(Some(&InGame), &Offline, true, true, true), None);
+    assert_eq!(
+        game_action(Some(&Offline), &Lobby, true, true, true),
+        Some(GameAction::Restore)
+    );
+    assert_eq!(game_action(Some(&InGame), &Lobby, true, false, true), None);
+    assert_eq!(game_action(Some(&InGame), &Lobby, true, true, false), None);
+    assert_eq!(game_action(Some(&InGame), &Lobby, false, true, true), None);
+}
+
 fn restore(app: DraftWindow) {
+    app.set_game_minimized(false);
     app.window().with_winit_window(|window| {
         window.set_visible(true);
         window.set_minimized(false);
@@ -169,7 +248,57 @@ impl Placement {
     }
 }
 
+fn startup(enabled: Option<bool>) -> Result<bool, Box<dyn std::error::Error>> {
+    use windows_registry::CURRENT_USER;
+    const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const NAME: &str = "DraftGapPlusNative";
+    let exe = std::env::current_exe()?;
+    let command = format!("\"{}\"", exe.to_str().ok_or("Invalid executable path")?);
+    match enabled {
+        Some(true) => CURRENT_USER.create(RUN)?.set_string(NAME, &command)?,
+        Some(false) => CURRENT_USER
+            .options()
+            .write()
+            .open(RUN)?
+            .remove_value(NAME)?,
+        None => {
+            return match CURRENT_USER.open(RUN).and_then(|key| key.get_string(NAME)) {
+                Ok(value) => Ok(value == command),
+                // A missing Run key or native entry is normal before opting in.
+                Err(error) if error.code().0 as u32 == 0x80070002 => Ok(false),
+                Err(error) => Err(error.into()),
+            };
+        }
+    }
+    Ok(enabled == Some(true))
+}
+
+fn update_startup(app: &DraftWindow, enabled: Option<bool>) {
+    app.set_startup_busy(true);
+    let weak = app.as_weak();
+    thread::spawn(move || {
+        let result = startup(enabled).ok();
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            app.set_startup_busy(false);
+            if let Some(enabled) = result {
+                app.set_startup_enabled(enabled);
+                app.set_startup_error(Default::default());
+            } else {
+                app.set_startup_error("Could not access Windows startup settings.".into());
+            }
+        });
+    });
+}
+
 pub fn run(app: &DraftWindow, event: OwnedHandle) -> Result<(), slint::PlatformError> {
+    app.set_windows_desktop(true);
+    update_startup(app, None);
+    let weak = app.as_weak();
+    app.on_toggle_startup(move || {
+        if let Some(app) = weak.upgrade() {
+            update_startup(&app, Some(!app.get_startup_enabled()));
+        }
+    });
     let weak = app.as_weak();
     thread::spawn(move || {
         // SAFETY: the worker owns the event for the lifetime of each wait.
@@ -200,10 +329,15 @@ pub fn run(app: &DraftWindow, event: OwnedHandle) -> Result<(), slint::PlatformE
                     });
                 }
             }
-            WindowEvent::Resized(_) if tray.is_some() => {
+            WindowEvent::Resized(_) => {
                 window.with_winit_window(|native| {
                     if native.is_minimized() == Some(true) {
-                        native.set_visible(false);
+                        if tray.is_some() {
+                            native.set_visible(false);
+                        }
+                    } else if let Some(app) = weak.upgrade() {
+                        // A manual restore followed by another minimize belongs to the user.
+                        app.set_game_minimized(false);
                     }
                 });
             }

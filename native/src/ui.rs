@@ -158,6 +158,13 @@ slint::slint! {
         in property <[Detail]> details;
         in property <[Insight]> insights;
         in-out property <bool> analyze-hovers: false;
+        in-out property <bool> auto-minimize;
+        in property <bool> game-minimized;
+        in property <bool> windows-desktop;
+        in property <bool> startup-enabled;
+        in property <bool> startup-busy;
+        in property <string> startup-error;
+        callback toggle-startup();
         in-out property <bool> settings-open;
         in-out property <bool> pool-only;
         in-out property <bool> favorites-first;
@@ -275,6 +282,11 @@ slint::slint! {
                             Chip { caption: root.analyze-hovers ? "Analyze hovers: On" : "Analyze hovers: Off"; active: root.analyze-hovers; press => {root.analyze-hovers = !root.analyze-hovers; root.preview-key = ""; root.save-settings();} }
                             Chip { caption: root.favorites-first ? "Favorites first: On" : "Favorites first: Off"; active: root.favorites-first; press => {root.favorites-first = !root.favorites-first; root.save-settings();} }
                         }
+                        if root.windows-desktop : HorizontalLayout { height: 32px; spacing: 6px;
+                            Chip { caption: root.auto-minimize ? "Minimize in game: On" : "Minimize in game: Off"; active: root.auto-minimize; press => {root.auto-minimize = !root.auto-minimize; root.save-settings();} }
+                            Chip { caption: root.startup-busy ? "Checking startup…" : root.startup-enabled ? "Start with Windows: On" : "Start with Windows: Off"; active: root.startup-enabled; press => {if !root.startup-busy {root.toggle-startup();}} }
+                        }
+                        if root.startup-error != "" : Label { text: root.startup-error; color: #ff907d; height: 20px; }
                         Rectangle { height: 1px; background: #303036; }
                         HorizontalLayout { height: 34px; spacing: 10px;
                             Label { text: "Champion pool"; font-size: 18px; font-weight: 700; }

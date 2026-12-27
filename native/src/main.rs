@@ -457,10 +457,10 @@ impl Board {
                 self.teams = self.manual.clone();
                 self.displayed = self.teams.clone();
                 w.set_connection(
-                    if matches!(other, Some(Event::Lobby)) {
-                        "●  League connected"
-                    } else {
-                        "Manual draft  ·  League offline"
+                    match other {
+                        Some(Event::InGame) => "●  In game · Sync paused",
+                        Some(Event::Lobby) => "●  League connected",
+                        _ => "Manual draft  ·  League offline",
                     }
                     .into(),
                 );
@@ -599,6 +599,8 @@ impl Board {
     fn receive(&mut self, w: &DraftWindow, msg: Message) {
         match msg {
             Message::League(event) => {
+                #[cfg(windows)]
+                desktop::sync_game(w, self.event.as_ref(), &event);
                 if w.get_live() != matches!(event, Event::Draft { .. }) {
                     self.overrides = Default::default();
                     clear_filters(w);
@@ -693,6 +695,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     w.set_analyze_hovers(preferences.analyze_hovers);
+    w.set_auto_minimize(preferences.auto_minimize);
     w.set_site_index(preferences.site_index() as i32);
     w.set_pool_only(preferences.pool_only);
     w.set_favorites_first(preferences.favorites_first);
@@ -708,6 +711,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut board = state.borrow_mut();
         let prefs = &mut board.prefs;
         prefs.analyze_hovers = w.get_analyze_hovers();
+        prefs.auto_minimize = w.get_auto_minimize();
         prefs.site = SITES
             .get(w.get_site_index() as usize)
             .unwrap_or(&SITES[0])
@@ -940,6 +944,7 @@ mod tests {
         board.render(&w);
         assert!(w.get_rows().row_count() > 1);
         w.set_opponent(false);
+        w.set_windows_desktop(true);
         w.set_settings_open(true);
         board.render(&w);
         assert_eq!(w.get_pool_count(), 1);
@@ -1134,8 +1139,13 @@ mod tests {
         assert!(!w.get_role_edits());
         assert_eq!(w.get_focus_role(), 2);
         board.move_role(&w, 0);
-        board.receive(&w, Message::League(Event::Lobby));
+        board.receive(&w, Message::League(Event::InGame));
+        assert!(!w.get_live());
+        assert_eq!(board.teams, board.manual);
+        assert!(w.get_connection().contains("Sync paused"));
         assert_eq!(board.overrides, [Team::default(), Team::default()]);
+        board.receive(&w, Message::League(Event::Lobby));
+        assert!(w.get_connection().contains("League connected"));
         assert!(w.get_focus_key().is_empty());
         assert!(!w.get_live());
         assert_eq!(board.teams, board.manual);

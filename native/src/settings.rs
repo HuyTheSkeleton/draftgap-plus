@@ -11,6 +11,7 @@ use std::{
 pub struct Settings {
     pub scoring: Scoring,
     pub analyze_hovers: bool,
+    pub auto_minimize: bool,
     pub favorites_first: bool,
     pub pool_only: bool,
     pub site: String,
@@ -77,6 +78,7 @@ mod tests {
             site: "U.GG".into(),
             pool_only: true,
             analyze_hovers: true,
+            auto_minimize: true,
             ..Default::default()
         };
         prefs.scoring.risk = 4;
@@ -90,7 +92,9 @@ mod tests {
         assert!(loaded.pool[0].contains("103"));
         assert!(!loaded.pool[2].contains("103"));
         fs::write(&path, br#"{"scoring":{"min_games":0,"risk":99}}"#).unwrap();
-        assert_eq!(Settings::load(&path).unwrap().scoring, Scoring::default());
+        let legacy = Settings::load(&path).unwrap();
+        assert_eq!(legacy.scoring, Scoring::default());
+        assert!(!legacy.auto_minimize);
         fs::write(&path, b"invalid").unwrap();
         assert!(Settings::load(&path).is_err());
         fs::remove_file(path).unwrap();

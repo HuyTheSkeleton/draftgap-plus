@@ -13,6 +13,7 @@ pub enum Event {
     Offline,
     /// The client is reachable but has no active champ select session.
     Lobby,
+    InGame,
     Draft {
         allies: [Option<String>; 5],
         enemies: [Option<String>; 5],
@@ -44,10 +45,21 @@ pub fn watch(send: impl Fn(Event) -> bool + Send + 'static) {
                     return;
                 }
             }
-            if !publish(&Event::Offline) {
-                return;
+            // League can close its client UI during a match. Don't keep trying
+            // to discover it or make session requests until the game exits.
+            if game_running() {
+                if !publish(&Event::InGame) {
+                    return;
+                }
+                while game_running() {
+                    thread::sleep(Duration::from_secs(5));
+                }
+            } else {
+                if !publish(&Event::Offline) {
+                    return;
+                }
+                thread::sleep(Duration::from_secs(5));
             }
-            thread::sleep(Duration::from_secs(5));
         }
     });
 }
@@ -104,6 +116,11 @@ impl Connection {
         let mut retry = Instant::now() + Duration::from_secs(30);
         let mut current = self.poll(client);
         while let Some(event) = current {
+            // Session deletion also occurs on a dodge. Only a running match
+            // should release the socket and put the worker into standby.
+            if matches!(event, Event::Lobby) && game_running() {
+                break;
+            }
             if !publish(&event) {
                 return false;
             }
@@ -147,6 +164,13 @@ impl Connection {
             _ => None,
         }
     }
+}
+
+fn game_running() -> bool {
+    #[cfg(windows)]
+    return process_running("League of Legends.exe") == Some(true);
+    #[cfg(not(windows))]
+    false
 }
 
 #[cfg(windows)]

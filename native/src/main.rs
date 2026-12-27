@@ -48,8 +48,18 @@ impl Sender {
     }
 }
 
+// Store teams in scoring order. Bans and UI filters apply after tier assignment.
+struct CachedScores {
+    team: Team,
+    enemy: Team,
+    scoring: draft::Scoring,
+    baseline: f64,
+    suggestions: std::cell::OnceCell<Vec<draft::Suggestion>>,
+}
+
 #[derive(Default)]
 struct Board {
+    scores: Option<CachedScores>,
     prefs: settings::Settings,
     data: Option<Data>,
     manual: [Team; 2],
@@ -485,10 +495,22 @@ impl Board {
         );
         let i = w.get_opponent() as usize;
         let (team, enemy) = (&self.teams[i], &self.teams[1 - i]);
-        let baseline = self
-            .prefs
-            .scoring
-            .winrate(&data.current, &data.history, team, enemy);
+        let scoring = self.prefs.scoring;
+        if self
+            .scores
+            .as_ref()
+            .is_none_or(|s| s.team != *team || s.enemy != *enemy || s.scoring != scoring)
+        {
+            self.scores = Some(CachedScores {
+                team: team.clone(),
+                enemy: enemy.clone(),
+                scoring,
+                baseline: scoring.winrate(&data.current, &data.history, team, enemy),
+                suggestions: Default::default(),
+            });
+        }
+        let scores = self.scores.as_ref().unwrap();
+        let baseline = scores.baseline;
         let ally = if i == 0 { baseline } else { 1. - baseline };
         w.set_ally_rate(percent(ally));
         w.set_enemy_rate(percent(1. - ally));
@@ -525,11 +547,11 @@ impl Board {
         }
         let query = normalize(&w.get_query());
         let role = w.get_filter();
-        let mut rows: Vec<Row> = self
-            .prefs
-            .scoring
-            .suggestions(&data.current, &data.history, team, enemy)
-            .into_iter()
+        let suggestions = scores
+            .suggestions
+            .get_or_init(|| scoring.suggestions(&data.current, &data.history, team, enemy));
+        let mut rows: Vec<Row> = suggestions
+            .iter()
             .filter(|s| {
                 let c = &data.current.champions[&s.key];
                 (role < 0 || role == s.role as i32)
@@ -546,7 +568,7 @@ impl Board {
                 matchup: self.interaction(s.matchup, enemy),
                 favorite: self.prefs.pool[s.role].contains(&s.key),
                 pick: self.pick(Some(&s.key), s.role),
-                key: s.key.into(),
+                key: s.key.as_str().into(),
                 slot: s.role as i32,
                 tier: s.tier.into(),
                 games: format!("{:.0}", s.games).into(),
@@ -587,7 +609,10 @@ impl Board {
                 }
                 self.event = Some(event);
             }
-            Message::Loaded(Ok(data)) => self.data = Some(data),
+            Message::Loaded(Ok(data)) => {
+                self.scores = None;
+                self.data = Some(data);
+            }
             Message::Loaded(Err(err)) => {
                 w.set_failed(true);
                 w.set_notice(format!("Could not load draft data: {err}").into());
@@ -822,6 +847,43 @@ mod tests {
         }
     }
 
+    fn fixture_data() -> Data {
+        let load = |name| {
+            draft::Dataset::parse(&std::fs::read(format!("target/{name}.json")).unwrap()).unwrap()
+        };
+        Data {
+            current: load("current-patch"),
+            history: load("30-days"),
+            cached: false,
+        }
+    }
+
+    #[test]
+    #[ignore = "release benchmark; requires published datasets in native/target"]
+    fn search_refresh() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        let mut board = Board::default();
+        board.manual[0][2] = Some("103".into());
+        board.manual[1][2] = Some("238".into());
+        board.receive(&w, Message::Loaded(Ok(fixture_data())));
+        let mut times = Vec::new();
+        for _ in 0..7 {
+            let start = std::time::Instant::now();
+            for _ in 0..20 {
+                for query in ["k", "ka", "kay", "kayl", "kayle", ""] {
+                    w.set_query(query.into());
+                    board.render(&w);
+                    assert!(w.get_rows().row_count() > 0);
+                }
+            }
+            times.push(start.elapsed());
+        }
+        times.sort();
+        eprintln!("Median for 120 search model refreshes: {:?}", times[3]);
+    }
+
     #[test]
     #[ignore = "requires published datasets in native/target"]
     fn draft_screen() {
@@ -831,18 +893,8 @@ mod tests {
         w.set_sites(model(SITES.into_iter().map(SharedString::from).collect()));
         w.show().unwrap();
         screen.set_size(PhysicalSize::new(1220, 790));
-        let load = |name| {
-            draft::Dataset::parse(&std::fs::read(format!("target/{name}.json")).unwrap()).unwrap()
-        };
         let mut board = Board::default();
-        board.receive(
-            &w,
-            Message::Loaded(Ok(Data {
-                current: load("current-patch"),
-                history: load("30-days"),
-                cached: false,
-            })),
-        );
+        board.receive(&w, Message::Loaded(Ok(fixture_data())));
         if let Some(icons) =
             data::read_portraits(|name, _| Some(std::path::Path::new("target").join(name)))
         {
@@ -854,6 +906,11 @@ mod tests {
         board.render(&w);
         let ahri = w.get_rows().row_data(0).unwrap();
         assert_eq!(ahri.key, "103");
+        let scoring = board.prefs.scoring;
+        board.prefs.scoring.min_games = u32::MAX;
+        board.render(&w);
+        assert_eq!(w.get_rows().row_count(), 0);
+        board.prefs.scoring = scoring;
         clear_filters(&w);
         board.prefs.toggle("103", 2);
         board.prefs.favorites_first = true;

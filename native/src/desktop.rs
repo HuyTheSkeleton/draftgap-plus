@@ -285,6 +285,9 @@ fn update_startup(app: &DraftWindow, enabled: Option<bool>) {
                 app.set_startup_error(Default::default());
             } else {
                 app.set_startup_error("Could not access Windows startup settings.".into());
+                if let Ok(actual) = startup(None) {
+                    app.set_startup_enabled(actual);
+                }
             }
         });
     });
@@ -294,9 +297,9 @@ pub fn run(app: &DraftWindow, event: OwnedHandle) -> Result<(), slint::PlatformE
     app.set_windows_desktop(true);
     update_startup(app, None);
     let weak = app.as_weak();
-    app.on_toggle_startup(move || {
+    app.on_set_startup(move |enabled| {
         if let Some(app) = weak.upgrade() {
-            update_startup(&app, Some(!app.get_startup_enabled()));
+            update_startup(&app, Some(enabled));
         }
     });
     let weak = app.as_weak();

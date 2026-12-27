@@ -1,6 +1,6 @@
 //! Draft scoring for the generated (already rank-adjusted) JSON datasets.
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 mod guide;
 
@@ -162,7 +162,13 @@ impl Dataset {
         serde_json::from_slice(bytes).map_err(|error| format!("Invalid draft dataset: {error}"))
     }
 
-    pub fn predict(&self, team: &Team, fixed: [bool; 5]) -> Team {
+    /// Returns the most likely role assignment and, per champion, the normalized
+    /// probability of each role. Mirrors the Tauri `getTeamComps`/`predictRoles`.
+    pub fn predict_roles(
+        &self,
+        team: &Team,
+        fixed: [bool; 5],
+    ) -> (Team, HashMap<String, Vec<(usize, f64)>>) {
         // The denominator (total games per champion) is constant across permutations.
         fn search(
             data: &Dataset,
@@ -170,10 +176,18 @@ impl Dataset {
             free: &mut [usize],
             score: f64,
             best: &mut (f64, Team),
+            total: &mut f64,
+            sums: &mut HashMap<String, [f64; 5]>,
         ) {
             if free.is_empty() {
                 if score > best.0 {
                     *best = (score, trial.clone());
+                }
+                *total += score;
+                for (role, key) in trial.iter().enumerate() {
+                    if let Some(key) = key {
+                        sums.entry(key.clone()).or_default()[role] += score;
+                    }
                 }
                 return;
             }
@@ -183,14 +197,56 @@ impl Dataset {
                 let games = trial[role]
                     .as_ref()
                     .map_or(1.0, |key| data.stats(key, role).games);
-                search(data, trial, &mut free[1..], score * games, best);
+                search(
+                    data,
+                    trial,
+                    &mut free[1..],
+                    score * games,
+                    best,
+                    total,
+                    sums,
+                );
                 trial.swap(role, free[i]);
             }
         }
         let mut free: Vec<_> = (0..5).filter(|&i| !fixed[i]).collect();
         let mut best = (0.0, team.clone());
-        search(self, &mut team.clone(), &mut free, 1.0, &mut best);
-        best.1
+        let mut total = 0.0;
+        let mut sums: HashMap<String, [f64; 5]> = HashMap::new();
+        search(
+            self,
+            &mut team.clone(),
+            &mut free,
+            1.0,
+            &mut best,
+            &mut total,
+            &mut sums,
+        );
+        if total <= 0.0 {
+            let mut probabilities = HashMap::new();
+            for (role, key) in best.1.iter().enumerate() {
+                if let Some(key) = key {
+                    probabilities.insert(key.clone(), vec![(role, 1.0)]);
+                }
+            }
+            return (best.1, probabilities);
+        }
+        let mut probabilities = HashMap::new();
+        for (key, roles) in sums {
+            let mut list: Vec<(usize, f64)> = roles
+                .iter()
+                .enumerate()
+                .filter(|(_, &sum)| sum > 0.0)
+                .map(|(role, &sum)| (role, sum / total))
+                .collect();
+            list.sort_by(|a, b| b.1.total_cmp(&a.1));
+            probabilities.insert(key, list);
+        }
+        (best.1, probabilities)
+    }
+
+    pub fn predict(&self, team: &Team, fixed: [bool; 5]) -> Team {
+        self.predict_roles(team, fixed).0
     }
 
     fn role(&self, key: &str, role: usize) -> Option<&RoleData> {
@@ -212,6 +268,14 @@ fn rating(probability: f64) -> f64 {
 
 fn probability(rating: f64) -> f64 {
     1.0 / (1.0 + 10.0_f64.powf(-rating / 400.0))
+}
+
+pub fn winrate_to_rating(rate: f64) -> f64 {
+    rating(rate)
+}
+
+pub fn rating_to_winrate(rating: f64) -> f64 {
+    probability(rating)
 }
 
 impl Stats {
@@ -1216,5 +1280,38 @@ mod tests {
         });
         assign_tiers(&mut rows);
         assert_eq!(rows.map(|s| s.tier), ["S", "S", "A", "B", "C", "D", "D"]);
+    }
+
+    #[test]
+    fn predicts_role_probabilities_for_flex_champions() {
+        let data = Dataset::parse(
+            br#"{"version":"1","championData":{
+                "1":{"id":"A","name":"Flex","statsByRole":{
+                    "0":{"games":300,"wins":150},
+                    "2":{"games":700,"wins":350}
+                }},
+                "2":{"id":"B","name":"Mid","statsByRole":{
+                    "0":{"games":100,"wins":50},
+                    "2":{"games":1000,"wins":500}
+                }}
+            }}"#,
+        )
+        .unwrap();
+        let mut team = Team::default();
+        team[0] = Some("1".into());
+        team[2] = Some("2".into());
+        let (predicted, probabilities) = data.predict_roles(&team, [false; 5]);
+        assert_eq!(predicted[0].as_deref(), Some("1"));
+        assert_eq!(predicted[2].as_deref(), Some("2"));
+        let flex = &probabilities["1"];
+        assert_eq!(flex[0].0, 0);
+        assert!((flex[0].1 - 300.0 / 370.0).abs() < 1e-9);
+        assert_eq!(flex[1].0, 2);
+        assert!((flex[1].1 - 70.0 / 370.0).abs() < 1e-9);
+        let mid = &probabilities["2"];
+        assert_eq!(mid[0].0, 2);
+        assert!((mid[0].1 - 300.0 / 370.0).abs() < 1e-9);
+        assert_eq!(mid[1].0, 0);
+        assert!((mid[1].1 - 70.0 / 370.0).abs() < 1e-9);
     }
 }

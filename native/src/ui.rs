@@ -93,7 +93,7 @@ slint::slint! {
                     if root.mark.icon.w == 0 : Label { text: root.mark.name; font-size: 10px; }
                 }
             }
-            Label { text: root.mark.effect; font-weight: 600; font-size: 13px;
+            Label { text: root.mark.effect; horizontal-alignment: right; font-weight: 600; font-size: Theme.small;
                 color: root.mark.direction > 0 ? Theme.gain : root.mark.direction < 0 ? Theme.loss : Theme.muted;
             }
         }
@@ -140,6 +140,42 @@ slint::slint! {
             : slot == 2 ? @image-url("../roles/mid.svg") : slot == 3 ? @image-url("../roles/bottom.svg")
             : @image-url("../roles/support.svg");
         image-fit: contain;
+    }
+    component DraftColumns inherits HorizontalLayout {
+        in property <bool> header;
+        in property <Row> entry;
+        in property <bool> reveal;
+        in property <bool> star-hover;
+        in property <bool> show-games;
+        in property <bool> show-delta;
+        spacing: 6px;
+        Label { width: 34px; horizontal-alignment: center; font-size: 20px;
+            text: root.header ? "" : root.entry.favorite ? "★" : root.reveal ? "☆" : "";
+            color: root.entry.favorite || root.star-hover ? Theme.gold : Theme.muted;
+        }
+        Label { width: 32px; horizontal-alignment: center; text: root.header ? "TIER" : root.entry.tier;
+            font-size: root.header ? Theme.small : Theme.heading; font-weight: root.header ? 500 : 800;
+            color: root.header ? Theme.muted : root.entry.tier == "S+" ? #ca82ff : root.entry.tier == "S" ? #ff6363 : root.entry.tier == "A" ? #ff994d : root.entry.tier == "B" ? #f5cd4c : root.entry.tier == "C" ? #55d68a : #9797a1;
+        }
+        Rectangle { width: 36px;
+            if root.header : Label { text: "ROLE"; horizontal-alignment: center; font-size: Theme.small; color: Theme.muted; }
+            if !root.header : RoleIcon { slot: root.entry.slot; width: 32px; height: 32px; accessible-label: root.entry.pick.role; }
+        }
+        Rectangle { horizontal-stretch: 1;
+            if !root.header : Avatar { x: 0px; width: 36px; height: 36px; icon: root.entry.pick.icon; }
+            Label { x: root.header ? 0px : 44px; width: parent.width - self.x;
+                text: root.header ? "CHAMPION" : root.entry.pick.name.to-uppercase();
+                font-size: root.header ? Theme.small : Theme.heading; color: root.header ? Theme.muted : Theme.text;
+            }
+        }
+        if root.header : Label { width: 76px; text: "MATCHUPS"; horizontal-alignment: right; font-size: Theme.small; color: Theme.muted; }
+        if !root.header : PairCell { mark: root.entry.matchup; }
+        if root.header : Label { width: 76px; text: "DUOS"; horizontal-alignment: right; font-size: Theme.small; color: Theme.muted; }
+        if !root.header : PairCell { mark: root.entry.duo; }
+        if root.show-games : Label { width: 78px; text: root.header ? "GAMES" : root.entry.games; horizontal-alignment: right; color: Theme.muted; font-size: root.header ? Theme.small : Theme.normal; }
+        if root.show-delta : Label { width: 70px; text: root.header ? "DELTA" : root.entry.delta; horizontal-alignment: right; color: root.header ? Theme.muted : root.entry.positive ? Theme.gain : Theme.loss; font-size: root.header ? Theme.small : Theme.normal; }
+        Label { width: 68px; text: root.header ? "WINRATE" : root.entry.rate; horizontal-alignment: right; color: root.header ? Theme.muted : Theme.rating(root.entry.winrate); font-size: root.header ? Theme.small : Theme.heading; }
+        Rectangle { width: 60px; }
     }
     component ChampionCard inherits Rectangle {
         in property <Pick> pick;
@@ -654,40 +690,36 @@ slint::slint! {
                         }
                     }
                     if !root.analysis && !root.settings-open : VerticalLayout {
-                        spacing: 10px; vertical-stretch: 1;
+                        spacing: 4px; vertical-stretch: 1;
                     HorizontalLayout {
-                        spacing: 7px; height: 34px;
+                        spacing: 4px; height: 32px;
                         ChampionSearch {
                             focus-request: root.search-request;
-                            text <=> root.query; placeholder-text: "Search champion…  Ctrl+F"; edited => {root.refresh();}
+                            text <=> root.query; placeholder-text: "Search…  Ctrl+F"; edited => {root.refresh();}
                             key-pressed(event) => {
                                 if event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
                                 if event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Return { return root.navigate(event); }
                                 return reject;
                             }
                         }
-                        if !root.opponent : Chip { width: 105px; caption: "★  My pool"; active: root.pool-only; accent: Theme.gold; press => {root.pool-only = !root.pool-only; root.save-settings();} }
-                        Chip { width: 72px; caption: "Ally"; active: !root.opponent; press => {root.select-side(false,-1);} }
-                        Chip { width: 102px; caption: "Opponent"; active: root.opponent; accent: Theme.opponent; press => {root.select-side(true,-1);} }
-                    }
-                    HorizontalLayout {
-                        spacing: 5px; height: 34px;
-                        for title[i] in ["All", "Top", "Jungle", "Mid", "ADC", "Support"] : Chip {
-                            caption: title; active: root.filter == i - 1; press => {root.filter = i - 1; root.refresh();}
+                        for title[i] in ["All", "Top", "Jungle", "Mid", "ADC", "Support"] : FlatAction {
+                            width: root.width < 1140px ? 36px : 42px;
+                            caption: i == 0 ? "ALL" : ""; accessible-label: title;
+                            active: root.filter == i - 1;
+                            background: self.active ? Theme.border : self.hovered ? Theme.surface : transparent;
+                            if i > 0 : RoleIcon { slot: i - 1; width: 26px; height: 26px; opacity: parent.active || parent.hovered ? 1 : 0.6; }
+                            press => {root.filter = i - 1; root.refresh();}
                         }
+                        if !root.opponent : Chip { width: 84px; caption: "★  My pool"; active: root.pool-only; accent: Theme.gold; press => {root.pool-only = !root.pool-only; root.save-settings();} }
+                        Chip { width: 46px; caption: "Ally"; active: !root.opponent; press => {root.select-side(false,-1);} }
+                        Chip { width: 78px; caption: "Opponent"; active: root.opponent; accent: Theme.opponent; press => {root.select-side(true,-1);} }
                     }
-                    HorizontalLayout {
-                        height: 25px; padding-left: 9px; padding-right: 20px; spacing: 6px;
-                        Rectangle { width: 26px; }
-                        Label { text: "Tier"; width: 44px; color: Theme.muted; }
-                        Label { text: "Role"; width: 70px; color: Theme.muted; }
-                        Label { text: "Champion"; color: Theme.muted; }
-                        Label { text: "Duo (pp)"; width: 76px; color: Theme.muted; }
-                        Label { text: "Vs (pp)"; width: 76px; color: Theme.muted; }
-                        if root.width >= 1330px : Label { text: "Games"; width: 78px; horizontal-alignment: right; color: Theme.muted; }
-                        if root.width >= 1140px : Label { text: "Delta"; width: 80px; horizontal-alignment: right; color: Theme.muted; }
-                        Label { text: "Winrate"; width: 84px; horizontal-alignment: right; color: Theme.muted; }
-                        Rectangle { width: 70px; }
+                    Rectangle {
+                        height: 28px;
+                        headings := DraftColumns { x: 0px; width: parent.width - 14px; header: true;
+                            show-games: root.width >= 1330px; show-delta: root.width >= 1140px;
+                        }
+                        Rectangle { height: 1px; y: parent.height - 1px; background: Theme.border; }
                     }
                     Rectangle {
                         vertical-stretch: 1;
@@ -701,27 +733,18 @@ slint::slint! {
                             changed selection => { if self.selection >= 0 && self.selection < root.rows.length { self.ensure-row-visible(self.selection, ScrollBehavior.instant); } }
                             visible: root.rows.length > 0;
                             for row[i] in root.rows : Rectangle {
+                                property <bool> selected: root.selected-row == i;
+                                property <bool> hovered: hit.has-hover || star.has-hover || preview.hovered;
+                                property <color> accent: root.opponent ? Theme.opponent : Theme.ally;
                                 opacity: row.unavailable ? 0.55 : 1;
-                                height: 46px; background: root.selected-row == i ? #283c57 : hit.has-hover ? Theme.surface : mod(i,2)==0 ? Theme.primary : Theme.background;
-                                if root.selected-row == i : Rectangle { width: 3px; background: Theme.ally; }
-                                HorizontalLayout {
-                                    padding-left: 9px; padding-right: 9px; spacing: 6px;
-                                    Label { width: 26px; text: row.favorite ? "★" : "☆"; font-size: 19px; horizontal-alignment: center; color: row.favorite || star.has-hover ? Theme.gold : Theme.muted; }
-                                    Label { width: 44px; text: row.tier; font-weight: 800; font-size: 17px;
-                                        color: row.tier == "S+" ? #ca82ff : row.tier == "S" ? #ff6363 : row.tier == "A" ? #ff994d : row.tier == "B" ? #f5cd4c : row.tier == "C" ? #55d68a : #9797a1;
-                                    }
-                                    Label { width: 70px; text: row.pick.role; color: #bbbcc6; }
-                                    VerticalLayout { alignment: center; Avatar { width: 32px; height: 32px; icon: row.pick.icon; } }
-                                    Label { text: row.pick.name.to-uppercase(); }
-                                    PairCell { mark: row.duo; }
-                                    PairCell { mark: row.matchup; }
-                                    if root.width >= 1330px : Label { text: row.games; width: 78px; horizontal-alignment: right; color: Theme.muted; }
-                                    if root.width >= 1140px : Label { text: row.delta; width: 80px; horizontal-alignment: right; color: row.positive ? Theme.gain : Theme.loss; }
-                                    Label { text: row.rate; width: 84px; horizontal-alignment: right; color: Theme.rating(row.winrate); }
-                                    Rectangle { width: 70px; }
+                                height: 46px; background: selected ? accent.with-alpha(0.2) : hovered ? Theme.surface : mod(i,2)==0 ? Theme.primary : Theme.background;
+                                if selected : Rectangle { x: 0px; width: 3px; background: parent.accent; }
+                                DraftColumns { x: 0px; width: headings.width; entry: row;
+                                    reveal: parent.selected || parent.hovered; star-hover: star.has-hover;
+                                    show-games: headings.show-games; show-delta: headings.show-delta;
                                 }
-                                star := TouchArea { x: 0px; width: 39px; mouse-cursor: pointer; clicked => {root.favorite(row.key,row.slot);} }
-                                hit := TouchArea { x: 39px; width: parent.width - 123px; mouse-cursor: pointer;
+                                star := TouchArea { x: 0px; width: 37px; mouse-cursor: pointer; clicked => {root.favorite(row.key,row.slot);} }
+                                hit := TouchArea { x: star.width; width: preview.x - self.x; mouse-cursor: pointer;
                                     changed has-hover => {
                                         root.hover-note = self.has-hover ? row.pick.name + (row.unavailable ? " · Not pickable" : "") + " · " + row.games + " games · Δ " + row.delta
                                             + (row.duo.name == "" ? "" : " · With " + row.duo.name + " " + row.duo.exact)
@@ -730,7 +753,7 @@ slint::slint! {
                                     clicked => {
                                     if root.live {root.show-preview(row);} else {root.assign(row.key,row.slot);}
                                 } }
-                                Chip { width: 70px; x: parent.width - 79px; y: 7px; caption: "Preview"; press => {root.show-preview(row);} }
+                                preview := FlatAction { width: 60px; x: headings.width - self.width; caption: "Preview"; size: Theme.small; active: parent.selected || parent.hovered; background: self.hovered ? Theme.border : transparent; press => {root.show-preview(row);} }
                             }
                         }
                     }

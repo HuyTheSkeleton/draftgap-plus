@@ -1054,6 +1054,44 @@ mod tests {
     }
 
     #[test]
+    fn draft_table_targets_at_minimum_width() {
+        use std::cell::Cell;
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.set_ready(true);
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(980, 635));
+        w.set_rows(model(vec![Row {
+            key: "103".into(),
+            slot: 2,
+            ..Default::default()
+        }]));
+        let action = Rc::new(Cell::new(None));
+        let star = action.clone();
+        w.on_favorite(move |key, slot| star.set(Some(("star", key, slot))));
+        let pick = action.clone();
+        w.on_assign(move |key, slot| pick.set(Some(("pick", key, slot))));
+        let click = |x, y| click_at(&w, &screen, x, y);
+        for slot in 0..5 {
+            click(403. + 40. * slot as f32, 137.);
+            assert_eq!(w.get_filter(), slot);
+        }
+        click(363., 137.);
+        assert_eq!(w.get_filter(), -1);
+        click(625., 137.);
+        assert!(w.get_pool_only());
+        click(196., 212.);
+        assert_eq!(action.take(), Some(("star", "103".into(), 2)));
+        click(350., 212.);
+        assert_eq!(action.take(), Some(("pick", "103".into(), 2)));
+        click(757., 212.);
+        assert_eq!(action.take(), None);
+        assert_eq!(w.get_preview_key(), "103");
+        assert_eq!(w.get_category(), 5);
+    }
+
+    #[test]
     fn draft_shortcuts_respect_search_and_live_select() {
         use slint::platform::{Key, WindowEvent};
         use std::cell::Cell;
@@ -1115,6 +1153,15 @@ mod tests {
         assert_eq!(assignments.get(), 0);
         press(Key::Return.into());
         assert_eq!(assignments.get(), 1);
+        let starred = Rc::new(Cell::new(None));
+        let favorite = starred.clone();
+        w.on_favorite(move |key, slot| favorite.set(Some((key, slot))));
+        ctrl("d".into());
+        assert_eq!(starred.take(), Some(("103".into(), 2)));
+        ctrl(Key::Return.into());
+        assert_eq!(w.get_preview_key(), "103");
+        press(Key::Escape.into());
+        assert!(!w.get_analysis());
         w.set_live(true);
         press(Key::Return.into());
         assert_eq!(assignments.get(), 1);

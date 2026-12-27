@@ -407,8 +407,9 @@ slint::slint! {
             width: parent.width - (root.active-column == root.column ? 9px : 0px);
             text: root.caption;
             horizontal-alignment: root.align-right ? right : root.align-center ? center : left;
-            font-size: Theme.small;
-            color: root.active-column == root.column ? Theme.text : Theme.muted;
+            font-size: root.cell-width < 50px ? 15px : 18px;
+            font-weight: 600;
+            color: root.active-column == root.column || hit.has-hover ? Theme.gold : Theme.text;
         }
         if root.active-column == root.column : Label {
             x: parent.width - 9px; y: 0px; width: 9px; height: parent.height;
@@ -417,6 +418,9 @@ slint::slint! {
             horizontal-alignment: right;
             color: Theme.text;
         }
+        accessible-role: button;
+        accessible-label: "Sort by " + root.caption;
+        accessible-action-default => { root.sort(root.column); }
         hit := TouchArea { mouse-cursor: pointer; clicked => { root.sort(root.column); } }
     }
     component DraftColumns inherits HorizontalLayout {
@@ -425,52 +429,58 @@ slint::slint! {
         in property <bool> reveal;
         in property <bool> star-hover;
         in property <bool> show-games;
-        in property <bool> show-delta;
+        out property <bool> show-base: root.show-advanced && self.width >= 685px;
         in property <bool> show-advanced: false;
         in property <int> sort-column: -1;
         in property <bool> sort-descending: true;
         callback sort(int);
-        spacing: 6px;
-        Label { width: 34px; horizontal-alignment: center; font-size: 20px;
+        property <bool> compact: self.width < 740px;
+        property <length> number-size: compact ? 19px : 23px;
+        spacing: compact ? 5px : 8px;
+        Label { width: 34px; horizontal-alignment: center; font-size: 22px;
             text: root.header ? "" : root.entry.favorite ? "★" : "☆";
             opacity: root.entry.favorite || root.reveal ? 1 : 0;
             color: root.entry.favorite || root.star-hover ? Theme.gold : Theme.muted;
             animate opacity, color { duration: Theme.feedback; easing: ease-out; }
         }
-        if root.header : SortHeader { caption: "TIER"; column: 0; active-column: root.sort-column; descending: root.sort-descending; align-center: true; cell-width: 32px; sort(column) => { root.sort(column); } }
-        if !root.header : Label { width: 32px; horizontal-alignment: center; text: root.entry.tier;
-            font-size: Theme.heading; font-weight: 800;
-            color: root.entry.tier == "S+" ? #ca82ff : root.entry.tier == "S" ? #ff6363 : root.entry.tier == "A" ? #ff994d : root.entry.tier == "B" ? #f5cd4c : root.entry.tier == "C" ? #55d68a : #9797a1;
-        }
-        Rectangle { width: 36px;
-            if root.header : SortHeader { caption: "ROLE"; column: 1; active-column: root.sort-column; descending: root.sort-descending; align-center: true; cell-width: 36px; sort(column) => { root.sort(column); } }
+        Rectangle { width: 50px;
+            if root.header : SortHeader { caption: "ROLE"; column: 1; active-column: root.sort-column; descending: root.sort-descending; align-center: true; cell-width: parent.width; sort(column) => { root.sort(column); } }
             if !root.header : RoleIcon { slot: root.entry.slot; width: 32px; height: 32px; accessible-label: root.entry.pick.role; }
         }
         Rectangle { horizontal-stretch: 1;
-            if root.header : SortHeader { caption: "CHAMPION"; column: 2; active-column: root.sort-column; descending: root.sort-descending; cell-width: parent.width; height: parent.height; sort(column) => { root.sort(column); } }
+            if root.header : Rectangle {
+                SortHeader { x: 0px; caption: "CHAMPION"; column: 2; active-column: root.sort-column; descending: root.sort-descending; cell-width: parent.width - 42px; sort(column) => { root.sort(column); } }
+                SortHeader { x: parent.width - self.width; caption: "TIER"; column: 0; active-column: root.sort-column; descending: root.sort-descending; align-center: true; cell-width: 42px; sort(column) => { root.sort(column); } }
+            }
             if !root.header : Avatar { x: 0px; width: 36px; height: 36px; icon: root.entry.pick.icon; }
-            if !root.header : Label { x: 44px; width: parent.width - self.x;
-                text: root.entry.pick.name.to-uppercase();
-                font-size: Theme.heading; color: Theme.text;
+            if !root.header : Rectangle {
+                x: 44px; width: parent.width - self.x;
+                name := Label { x: 0px; width: min(self.preferred-width, parent.width - 35px);
+                    text: root.entry.pick.name.to-uppercase(); font-size: root.compact ? 18px : 21px;
+                }
+                Label { x: name.width + 6px; width: 29px; text: root.entry.tier;
+                    font-size: root.compact ? 21px : 24px; font-weight: 800; font-italic: true;
+                    color: root.entry.tier == "S+" ? #ca82ff : root.entry.tier == "S" ? #ff4949 : root.entry.tier == "A" ? #ff994d : root.entry.tier == "B" ? #f5cd4c : root.entry.tier == "C" ? #55d68a : #9797a1;
+                }
             }
         }
-        if root.show-advanced && root.header : SortHeader { caption: "CHAMPIONS"; column: 3; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 70px; sort(column) => { root.sort(column); } }
-        if root.show-advanced && !root.header : Label { width: 70px; text: root.entry.champions; horizontal-alignment: right; font-size: Theme.normal; color: Theme.rating(root.entry.champions_wr); }
-        if root.show-advanced && root.header : SortHeader { caption: "MATCHUPS"; column: 4; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 70px; sort(column) => { root.sort(column); } }
-        if root.show-advanced && !root.header : Label { width: 70px; text: root.entry.matchups; horizontal-alignment: right; font-size: Theme.normal; color: Theme.rating(root.entry.matchups_wr); }
-        if root.show-advanced && root.header : SortHeader { caption: "DUOS"; column: 5; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 70px; sort(column) => { root.sort(column); } }
-        if root.show-advanced && !root.header : Label { width: 70px; text: root.entry.duos; horizontal-alignment: right; font-size: Theme.normal; color: Theme.rating(root.entry.duos_wr); }
+        if root.show-base && root.header : SortHeader { caption: root.compact ? "BASE" : "CHAMPIONS"; column: 3; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: root.compact ? 58px : 100px; sort(column) => { root.sort(column); } }
+        if root.show-base && !root.header : Label { width: root.compact ? 58px : 100px; text: root.entry.champions; horizontal-alignment: right; font-size: root.number-size; color: Theme.rating(root.entry.champions_wr); }
+        if root.show-advanced && root.header : SortHeader { caption: root.compact ? "VS" : "MATCHUPS"; column: 4; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: root.compact ? 58px : 94px; sort(column) => { root.sort(column); } }
+        if root.show-advanced && !root.header : Label { width: root.compact ? 58px : 94px; text: root.entry.matchups; horizontal-alignment: right; font-size: root.number-size; color: Theme.rating(root.entry.matchups_wr); }
+        if root.show-advanced && root.header : SortHeader { caption: "DUOS"; column: 5; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 58px; sort(column) => { root.sort(column); } }
+        if root.show-advanced && !root.header : Label { width: 58px; text: root.entry.duos; horizontal-alignment: right; font-size: root.number-size; color: Theme.rating(root.entry.duos_wr); }
         if !root.show-advanced && root.header : SortHeader { caption: "VS"; column: 4; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 76px; sort(column) => { root.sort(column); } }
         if !root.show-advanced && !root.header : PairCell { mark: root.entry.matchup; }
         if !root.show-advanced && root.header : SortHeader { caption: "WITH"; column: 5; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 76px; sort(column) => { root.sort(column); } }
         if !root.show-advanced && !root.header : PairCell { mark: root.entry.duo; }
         if root.show-games && root.header : SortHeader { caption: "GAMES"; column: 6; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 78px; sort(column) => { root.sort(column); } }
         if root.show-games && !root.header : Label { width: 78px; text: root.entry.games; horizontal-alignment: right; color: Theme.muted; font-size: Theme.normal; }
-        if root.show-delta && root.header : SortHeader { caption: "DELTA"; column: 7; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 70px; sort(column) => { root.sort(column); } }
-        if root.show-delta && !root.header : Label { width: 70px; text: root.entry.delta; horizontal-alignment: right; color: root.entry.positive ? Theme.gain : Theme.loss; font-size: Theme.normal; }
-        if root.header : SortHeader { caption: "WINRATE"; column: 8; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 68px; sort(column) => { root.sort(column); } }
-        if !root.header : Label { width: 68px; text: root.entry.rate; horizontal-alignment: right; color: Theme.rating(root.entry.winrate); font-size: Theme.heading; }
-        Rectangle { width: 60px; }
+        if root.header : SortHeader { caption: "DELTA"; column: 7; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 70px; sort(column) => { root.sort(column); } }
+        if !root.header : Label { width: 70px; text: root.entry.delta; horizontal-alignment: right; color: root.entry.positive ? Theme.gain : Theme.loss; font-size: 17px; }
+        if root.header : SortHeader { caption: "WINRATE"; column: 8; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 80px; sort(column) => { root.sort(column); } }
+        if !root.header : Label { width: 80px; text: root.entry.rate; horizontal-alignment: right; color: Theme.rating(root.entry.winrate); font-size: root.number-size; }
+        Rectangle { width: 34px; }
     }
     component ChampionCard inherits Rectangle {
         in property <Pick> pick;
@@ -557,7 +567,7 @@ slint::slint! {
         animate displayed { duration: Theme.count-up; easing: ease-in; }
         pure function intermediate-rate(value: float) -> string {
             let hundredths = round(value * 10000);
-            return floor(hundredths / 100) + "." + (mod(hundredths, 100) < 10 ? "0" : "") + mod(hundredths, 100) + "%";
+            return floor(hundredths / 100) + "." + (mod(hundredths, 100) < 10 ? "0" : "") + mod(hundredths, 100);
         }
         in property <color> accent;
         in property <int> selected;
@@ -594,6 +604,12 @@ slint::slint! {
             }
         }
     }
+    component Segment inherits FlatAction {
+        in property <bool> available: true;
+        background: self.active ? Theme.border : self.hovered && available ? Theme.surface : Theme.primary;
+        opacity: available ? 1 : 0.35;
+        size: 18px;
+    }
     component ChampionSearch inherits LineEdit {
         in property <int> focus-request;
         changed focus-request => { self.focus(); self.select-all(); }
@@ -606,6 +622,14 @@ slint::slint! {
         in-out property <bool> shortcuts-open;
         in-out property <bool> faq-open;
         in-out property <bool> options-open;
+        in-out property <bool> filters-open;
+        property <[int]> game-counts: [1000, 2500, 5000, 7500];
+        property <int> filter-index: 3;
+        function choose-games(count: int) {
+            root.filters-open = false;
+            root.min-games = count;
+            root.save-settings();
+        }
         in property <string> app-version;
         in property <string> updated;
         in property <bool> connected;
@@ -785,6 +809,13 @@ slint::slint! {
         }
         function shortcut(event: KeyEvent) -> EventResult {
             if event.modifiers.alt || event.modifiers.meta { return reject; }
+            if root.filters-open {
+                if event.text == Key.Escape { root.filters-open = false; }
+                else if event.text == Key.RightArrow || event.text == Key.Tab { root.filter-index = mod(root.filter-index + 1, 4); }
+                else if event.text == Key.LeftArrow { root.filter-index = mod(root.filter-index + 3, 4); }
+                else if event.text == Key.Return && !event.repeat { root.choose-games(root.game-counts[root.filter-index]); }
+                return accept;
+            }
             if event.text == Key.F1 {
                 if !event.repeat { root.options-open = false; root.faq-open = false; root.shortcuts-open = !root.shortcuts-open; keys.focus(); }
                 return accept;
@@ -819,6 +850,10 @@ slint::slint! {
                 else { root.filter = -1; }
                 root.refresh();
                 return accept;
+            }
+            if root.draft-search-focused && !event.modifiers.control && !root.analysis && !root.settings-open
+                && (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Return) {
+                return root.navigate(event);
             }
             if !event.modifiers.control || event.repeat { return reject; }
             if event.text == "," && !root.settings-open { root.open-settings(); return accept; }
@@ -856,10 +891,10 @@ slint::slint! {
                 Rectangle { y: parent.height - 2px; height: 2px; background: Theme.border; }
                 HorizontalLayout {
                     padding-left: 8px; padding-right: 6px; padding-bottom: 2px; spacing: 8px;
-                    Label { text: "DRAFTGAP+"; font-weight: 600; font-size: 46px; letter-spacing: 1px; width: 226px; }
+                    Label { text: "DRAFTGAP+"; font-weight: 700; font-size: 48px; letter-spacing: 1px; width: 238px; }
                     VerticalLayout { width: 112px; padding-top: 23px;
-                                            Label { text: root.app-version; color: #858585; font-size: Theme.heading; }
-                                        }
+                        Label { text: root.app-version; color: #858585; font-size: Theme.heading; }
+                    }
                     VerticalLayout {
                         horizontal-stretch: 1; alignment: center; padding-right: 8px;
                         Label { text: root.patch.to-uppercase(); font-size: 12px; color: Theme.muted; horizontal-alignment: right; }
@@ -867,18 +902,19 @@ slint::slint! {
                     }
                     VerticalLayout { alignment: center;
                         Rectangle {
-                            width: 156px; height: 30px; border-radius: 15px;
-                            background: root.connected ? Theme.text : Theme.surface;
-                            Label { text: root.connection.to-uppercase(); horizontal-alignment: center;
+                            width: root.connection == "Not connected" ? 140px : 156px; height: 30px; border-radius: 15px;
+                            background: root.connected ? Theme.text : status-help.has-hover ? Theme.border : Theme.surface;
+                            Label { x: 0px; width: parent.width - (status-help.enabled ? 17px : 0px);
+                                text: root.connection.to-uppercase(); horizontal-alignment: center;
                                 color: root.connected ? Theme.surface : Theme.text;
-                                font-weight: root.connected ? 700 : 400; font-size: Theme.small; }
+                                font-weight: 600; font-size: Theme.small; }
+                            if status-help.enabled : Rectangle {
+                                x: parent.width - 24px; width: 16px; height: 16px; border-radius: 8px; background: Theme.muted;
+                                Label { text: "?"; color: Theme.primary; horizontal-alignment: center; font-size: 12px; font-weight: 700; }
+                            }
+                            status-help := TouchArea { enabled: root.connection == "Not connected"; mouse-cursor: help; }
                         }
                     }
-                    if root.live : VerticalLayout { alignment: center; Chip {
-                        width: 154px; active: root.analyze-hovers; accent: Theme.gold;
-                        caption: root.analyze-hovers ? "Analyze hovers: On" : "Analyze hovers: Off";
-                        press => {root.analyze-hovers = !root.analyze-hovers; root.preview-key = ""; root.save-settings();}
-                    } }
                     gear := FlatAction {
                         width: 38px; accessible-label: "Settings"; active: root.settings-open;
                         press => { root.open-settings(); }
@@ -921,8 +957,11 @@ slint::slint! {
                                 press => { root.switch-view(false); } }
                             if root.ready : FlatAction { width: 132px; caption: "DRAFT ANALYSIS"; active: root.analysis;
                                 press => { root.switch-view(true); } }
-                            Label { text: root.ready && !root.analysis ? root.rows.length + " recommendations" : "";
-                                font-size: Theme.small; color: Theme.muted; horizontal-alignment: right; }
+                            Label {
+                                text: !root.ready || root.analysis ? "" : root.selected-row >= 0 ? (root.live ? "Enter: Preview" : "Enter: Pick · Ctrl+Enter: Preview") + " · Ctrl+D: Star" : root.hover-note != "" ? root.hover-note : root.rows.length + (root.rows.length == 1 ? " recommendation" : " recommendations");
+                                font-size: root.hover-note == "" && root.selected-row < 0 ? Theme.small : 13px;
+                                color: Theme.muted; horizontal-alignment: right;
+                            }
                             if !root.live : FlatAction { width: 90px; caption: "RESET DRAFT"; size: Theme.small; press => { root.reset(); } }
                         }
                     }
@@ -1091,41 +1130,83 @@ slint::slint! {
                         }
                     }
                     if !root.analysis : VerticalLayout {
-                        spacing: 4px; vertical-stretch: 1;
+                        spacing: 0px; vertical-stretch: 1; padding-top: 10px;
                     HorizontalLayout {
-                        spacing: 4px; height: 32px;
-                        ChampionSearch {
-                            enabled: !root.settings-open;
-                            changed has-focus => { root.draft-search-focused = self.has-focus; }
-                            focus-request: root.search-request;
-                            text <=> root.query; placeholder-text: "Search…  Ctrl+F"; edited => {root.refresh();}
-                            key-pressed(event) => {
-                                if event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return reject; }
-                                if event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Return { return root.navigate(event); }
-                                return reject;
+                        spacing: root.width < 1140px ? 8px : 16px; height: 38px;
+                        Rectangle {
+                            horizontal-stretch: 1; background: Theme.surface; border-radius: 6px;
+                            border-width: 1px; border-color: root.draft-search-focused ? Theme.ally : transparent;
+                            Path { x: 12px; width: 18px; height: 18px; viewbox-width: 24; viewbox-height: 24;
+                                stroke: Theme.muted; stroke-width: 1.8px;
+                                commands: "M17 10 A7 7 0 1 1 3 10 A7 7 0 1 1 17 10 M15 15 L22 22";
+                            }
+                            if root.query == "" : Label { x: 40px; text: "SEARCH"; font-size: 18px; color: Theme.muted; }
+                            search := TextInput {
+                                x: 40px; width: parent.width - 72px; height: parent.height;
+                                enabled: !root.settings-open && !root.filters-open;
+                                color: Theme.text; font-size: 18px; vertical-alignment: center; single-line: true;
+                                accessible-role: text-input; accessible-label: "Search champions";
+                                property <int> request: root.search-request;
+                                changed request => { self.focus(); self.select-all(); }
+                                changed has-focus => { root.draft-search-focused = self.has-focus; }
+                                text <=> root.query; edited => {root.refresh();}
+                            }
+                            TouchArea { x: 0px; width: 40px; mouse-cursor: text; clicked => {search.focus();} }
+                            if root.query == "" : TouchArea { x: parent.width - 32px; width: 32px; mouse-cursor: text; clicked => {search.focus();} }
+                            if root.query != "" : FlatAction { x: parent.width - 32px; width: 32px; caption: "×"; size: 22px; accessible-label: "Clear search";
+                                press => { root.query = ""; root.refresh(); root.search-request += 1; }
                             }
                         }
-                        for title[i] in ["All", "Top", "Jungle", "Mid", "ADC", "Support"] : FlatAction {
-                            width: root.width < 1140px ? 36px : 42px;
-                            caption: i == 0 ? "ALL" : ""; accessible-label: title;
-                            active: root.filter == i - 1;
-                            background: self.active ? Theme.border : self.hovered ? Theme.surface : transparent;
-                            if i > 0 : RoleIcon { slot: i - 1; width: 26px; height: 26px; opacity: parent.active || parent.hovered ? 1 : 0.6;
-                                animate opacity { duration: Theme.feedback; easing: ease-out; }
+                        Rectangle { width: 158px; background: Theme.border; border-radius: 6px; clip: true;
+                            HorizontalLayout { padding: 1px; spacing: 1px;
+                                Segment { width: 60px; caption: "ALLY"; active: !root.opponent; press => {root.select-side(false,-1);} }
+                                Segment { caption: "OPPONENT"; active: root.opponent; press => {root.select-side(true,-1);} }
                             }
-                            press => {root.filter = i - 1; root.refresh();}
                         }
-                        if !root.opponent : Chip { width: 96px; caption: "★  Favorites"; active: root.pool-only; accent: Theme.gold; press => {root.pool-only = !root.pool-only; root.save-settings();} }
-                        Chip { width: 46px; caption: "Ally"; active: !root.opponent; press => {root.select-side(false,-1);} }
-                        Chip { width: 78px; caption: "Opponent"; active: root.opponent; accent: Theme.opponent; press => {root.select-side(true,-1);} }
+                        Rectangle { width: root.width < 1140px ? 196px : 266px; background: Theme.border; border-radius: 6px; clip: true;
+                            HorizontalLayout { padding: 1px; spacing: 1px;
+                                for title[i] in ["Top", "Jungle", "Mid", "Bottom", "Support"] : Segment {
+                                    accessible-label: title; active: root.filter == i;
+                                    property <Pick> pick: root.opponent ? root.enemies[i] : root.allies[i];
+                                    available: self.pick.key == "" || (self.pick.hovering && !root.analyze-hovers);
+                                    RoleIcon { slot: i; width: 28px; height: 28px; opacity: parent.active || parent.hovered ? 1 : 0.75; }
+                                    press => { if self.available || self.active {root.filter = self.active ? -1 : i; root.refresh();} }
+                                }
+                            }
+                        }
+                        FlatAction { width: 32px; accessible-label: "Minimum game count (7d)"; active: root.filters-open;
+                            Path { width: 24px; height: 24px; viewbox-width: 24; viewbox-height: 24;
+                                fill: parent.ink; commands: "M2 4 Q12 2 22 4 V7 L14 15 V20 L10 22 V15 L2 7 Z";
+                            }
+                            press => { root.filter-index = root.min-games == 1000 ? 0 : root.min-games == 2500 ? 1 : root.min-games == 5000 ? 2 : 3; root.filters-open = true; keys.focus(); }
+                            if self.hovered && !root.filters-open : HoverTip { y: -30px; x: parent.width - self.width; caption: "Minimum games (7d): " + root.min-games; }
+                        }
+                        FlatAction { width: 32px; accessible-label: "Analyze hovered champions"; active: root.analyze-hovers;
+                            Path { width: 24px; height: 24px; viewbox-width: 24; viewbox-height: 24;
+                                stroke: parent.ink; stroke-width: 2px; opacity: parent.hovered || parent.active ? 1 : 0.5;
+                                commands: "M2 12 Q12 -4 22 12 Q12 28 2 12 Z M15 12 A3 3 0 1 1 9 12 A3 3 0 1 1 15 12";
+                            }
+                            if !root.analyze-hovers : Path { width: 24px; height: 24px; viewbox-width: 24; viewbox-height: 24;
+                                stroke: parent.ink; stroke-width: 2px; commands: "M2 2 L22 22";
+                            }
+                            press => {root.analyze-hovers = !root.analyze-hovers; root.preview-key = ""; root.save-settings();}
+                            if self.hovered : HoverTip { y: -30px; x: parent.width - self.width; caption: "Analyze hovered champions: " + (root.analyze-hovers ? "On" : "Off"); }
+                        }
                     }
+                    Rectangle { height: 16px; }
                     Rectangle {
-                        height: 28px;
+                        height: 48px; background: Theme.primary;
                         headings := DraftColumns { x: 0px; width: parent.width - 14px; header: true;
                             show-advanced: root.show-advanced-winrates;
                             sort-column: root.sort-column; sort-descending: root.sort-descending;
                             sort(column) => { root.sort-by(column); }
-                            show-games: root.width >= 1330px; show-delta: root.width >= 1140px;
+                            show-games: root.width >= 1400px;
+                        }
+                        if !root.opponent : FlatAction {
+                            x: 0px; width: 34px; accessible-label: "Favorites only";
+                            Label { text: "★"; color: root.pool-only ? Theme.gold : parent.ink; font-size: 23px; horizontal-alignment: center; }
+                            press => { root.pool-only = !root.pool-only; root.save-settings(); }
+                            if self.hovered : HoverTip { x: 0px; y: -24px; caption: root.pool-only ? "Show all suggestions" : "Favorites only"; }
                         }
                         Rectangle { height: 1px; y: parent.height - 1px; background: Theme.border; }
                     }
@@ -1145,30 +1226,41 @@ slint::slint! {
                                 property <bool> hovered: hit.has-hover || star.has-hover || preview.hovered;
                                 property <color> accent: root.opponent ? Theme.opponent : Theme.ally;
                                 opacity: row.unavailable || row.banned ? 0.55 : 1;
-                                height: 46px; background: selected ? accent.with-alpha(0.2) : hovered ? Theme.surface : mod(i,2)==0 ? Theme.primary : Theme.background;
+                                height: 61px; background: selected ? accent.with-alpha(0.2) : hovered ? Theme.surface : Theme.primary;
+                                Rectangle { height: 1px; y: parent.height - 1px; background: Theme.surface; }
                                 animate background { duration: Theme.feedback; easing: ease-out; }
                                 if selected : Rectangle { x: 0px; width: 3px; background: parent.accent; }
                                 DraftColumns { x: 0px; width: headings.width; entry: row;
                                     reveal: parent.selected || parent.hovered; star-hover: star.has-hover;
                                     show-advanced: root.show-advanced-winrates;
                                     sort-column: root.sort-column; sort-descending: root.sort-descending;
-                                    show-games: headings.show-games; show-delta: headings.show-delta;
+                                    show-games: headings.show-games;
                                 }
                                 star := TouchArea { x: 0px; width: 37px; mouse-cursor: pointer; clicked => {root.favorite(row.key,row.slot);} }
                                 hit := TouchArea { x: star.width; width: preview.x - self.x; mouse-cursor: pointer;
                                     changed has-hover => {
                                         root.hover-note = self.has-hover ? row.pick.name + (row.unavailable ? " · Not pickable" : "") + (row.banned ? " · Banned" : "") + " · " + row.games + " games · Δ " + row.delta
+                                            + (root.show-advanced-winrates && !headings.show-base ? " · Base " + row.champions : "")
                                             + (row.duo.name == "" ? "" : " · With " + row.duo.name + " " + row.duo.exact)
                                             + (row.matchup.name == "" ? "" : " · Vs " + row.matchup.name + " " + row.matchup.exact) : "";
                                     }
                                     clicked => {
-                                    if root.live {root.show-preview(row);} else {root.assign(row.key,row.slot);}
-                                } }
-                                preview := FlatAction { width: 60px; x: headings.width - self.width; caption: "Preview"; size: Theme.small; active: parent.selected || parent.hovered; background: self.hovered ? Theme.border : transparent; press => {root.show-preview(row);} }
+                                        if root.live {root.show-preview(row);} else {root.assign(row.key,row.slot);}
+                                    }
+                                }
+                                preview := FlatAction { width: 34px; x: headings.width - self.width; accessible-label: "Preview " + row.pick.name;
+                                    active: parent.selected || parent.hovered; background: self.hovered ? Theme.border : transparent;
+                                    Path { width: 21px; height: 21px; viewbox-width: 24; viewbox-height: 24;
+                                        stroke: preview.ink; stroke-width: 1.8px;
+                                        commands: "M2 3 H22 M4 3 V17 H20 V3 M8 13 V10 M12 13 V6 M16 13 V8 M12 17 V20 M8 22 L12 20 L16 22";
+                                    }
+                                    press => {root.show-preview(row);}
+                                    changed hovered => { root.hover-note = self.hovered ? "Preview " + row.pick.name + " · Ctrl+Enter" : ""; }
+                                }
                             }
                         }
                     }
-                    Label { height: 32px; text: root.selected-row >= 0 ? (root.live ? "Enter: Preview" : "Enter: Pick · Ctrl+Enter: Preview") + " · Ctrl+D: Star · Esc: Back" : root.ready ? root.hover-note == "" ? root.notice : root.hover-note : ""; color: Theme.muted; font-size: 13px; }
+                    if root.ready && root.notice != "" : Label { height: 26px; color: Theme.muted; font-size: 13px; text: root.notice; }
                     }
                 }
                 Sidebar {
@@ -1179,6 +1271,29 @@ slint::slint! {
                     lock_role(slot, target) => { root.lock_role(true, slot, target); }
                 }
             }
+        }
+        if root.filters-open : Rectangle {
+            TouchArea { clicked => { root.filters-open = false; } }
+            Rectangle {
+                x: root.width * 5 / 6 - self.width - 50px; y: 176px + (root.save-error == "" ? 0px : 34px);
+                width: 296px; height: 126px; background: Theme.surface;
+                border-color: Theme.border; border-width: 1px; border-radius: 7px;
+                TouchArea {}
+                VerticalLayout { padding: 14px; spacing: 6px;
+                    Label { text: "FILTERS"; font-size: 22px; font-weight: 600; }
+                    Label { text: "MINIMUM GAME COUNT (7D)"; }
+                    HorizontalLayout { spacing: 5px; height: 32px;
+                        for count[i] in root.game-counts : Chip {
+                            caption: count; active: root.min-games == count;
+                            border-color: root.filter-index == i ? Theme.text : Theme.border;
+                            press => { root.choose-games(count); }
+                        }
+                    }
+                }
+            }
+        }
+        if status-help.has-hover && !root.filters-open : HoverTip {
+            x: root.width - self.width - 88px; y: 52px; caption: "Open League of Legends and sign in to sync champion select.";
         }
         if !root.settings-open && !root.options-open && !root.shortcuts-open && !root.faq-open && (gear.hovered || more.hovered) : HoverTip {
             x: root.width - self.width - 10px; y: 54px; caption: gear.hovered ? "Settings · Ctrl+," : "Build site, links and shortcuts · F10";
@@ -1254,8 +1369,8 @@ slint::slint! {
                             }
                             HorizontalLayout { height: 32px; spacing: 6px;
                                 Label { text: "Minimum games per week"; width: 180px; }
-                                for count in [1000, 2500, 5000, 7500] : SettingButton {
-                                    caption: count; active: root.min-games == count; press => {root.min-games = count; root.save-settings();}
+                                for count in root.game-counts : SettingButton {
+                                    caption: count; active: root.min-games == count; press => {root.choose-games(count);}
                                 }
                             }
                             HorizontalLayout { height: 32px;

@@ -32,7 +32,7 @@ slint::slint! {
     }
 
     export struct Portrait { sheet: image, sx: int, sy: int, w: int, h: int }
-    export struct Pick { key: string, name: string, role: string, icon: Portrait, art: image, hovering: bool, pinned: bool }
+    export struct Pick { slot: int, key: string, name: string, role: string, icon: Portrait, art: image, hovering: bool, pinned: bool }
     export struct Insight { title: string, message: string, direction: int }
     export struct PairMark { name: string, icon: Portrait, effect: string, exact: string, direction: int }
     export struct ScalePoint { valid: bool, fraction: float, label: string }
@@ -40,7 +40,7 @@ slint::slint! {
     export struct PoolEntry { key: string, name: string, icon: Portrait, favorite: bool }
 
     export struct DamageMix { physical: float, magic: float, legend: string }
-    export struct Metric { title: string, value: string, direction: int }
+    export struct Metric { rate: string, winrate: float, title: string, value: string, direction: int }
     export struct Detail { first: Pick, second: Pick, relation: string, games: string, impact: Metric }
     component Label inherits Text {
         color: Theme.text; font-size: Theme.normal; vertical-alignment: center;
@@ -135,7 +135,7 @@ slint::slint! {
             if i > 0 && sample.valid && root.points[i - 1].valid : Path {
                 x: 0px; y: 0px; width: root.width; height: root.height;
                 viewbox-width: max(1, root.width / 1px); viewbox-height: max(1,root.height / 1px);
-                stroke: root.tint; stroke-width: 3px;
+                stroke: root.tint; stroke-width: 4px;
                 MoveTo { x: (i - 0.5) * root.width / 5px; y: root.points[i - 1].fraction * root.height / 1px; }
                 LineTo { x: (i + 0.5) * root.width / 5px; y: sample.fraction * root.height / 1px; }
             }
@@ -150,17 +150,10 @@ slint::slint! {
         text: metric.value; font-weight: 700;
         color: metric.direction > 0 ? Theme.gain : metric.direction < 0 ? Theme.loss : Theme.text;
     }
-    component Identity inherits Rectangle {
-        in property <Pick> pick;
-        HorizontalLayout {
-            spacing: 9px;
-            VerticalLayout { alignment: center; Avatar { width: 34px; height: 34px; icon: root.pick.icon; } }
-            VerticalLayout {
-                alignment: center;
-                Label { text: root.pick.name.to-uppercase(); }
-                Label { text: root.pick.role; font-size: 12px; color: Theme.muted; }
-            }
-        }
+    component AnalysisTab inherits FlatAction {
+        in property <color> accent: Theme.secondary;
+        background: self.hovered ? Theme.surface : transparent;
+        Rectangle { y: parent.height - self.height; height: root.active ? 3px : 1px; background: root.active ? root.accent : Theme.border; }
     }
     // Same 31×31 artwork as the frontend role components.
     component RoleIcon inherits Image {
@@ -169,6 +162,35 @@ slint::slint! {
             : slot == 2 ? @image-url("../roles/mid.svg") : slot == 3 ? @image-url("../roles/bottom.svg")
             : @image-url("../roles/support.svg");
         image-fit: contain;
+    }
+    component Identity inherits Rectangle {
+        in property <Pick> pick;
+        HorizontalLayout {
+            spacing: 7px;
+            VerticalLayout { alignment: center; RoleIcon { slot: root.pick.slot; width: 26px; height: 26px; accessible-label: root.pick.role; } }
+            VerticalLayout { alignment: center; Avatar { width: 36px; height: 36px; icon: root.pick.icon; } }
+            Label { text: root.pick.name.to-uppercase(); }
+        }
+    }
+    component AnalysisColumns inherits HorizontalLayout {
+        in property <bool> header;
+        in property <int> category;
+        in property <bool> opponent;
+        in property <Detail> detail;
+        spacing: 6px; padding-left: 6px; padding-right: 6px;
+        Rectangle { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px;
+            if root.header : Label { x: 76px; width: parent.width - self.x; text: root.category != 0 ? "CHAMPION" : root.opponent ? "OPPONENT" : "ALLY"; color: Theme.muted; font-size: Theme.small; }
+            if !root.header : Identity { pick: root.detail.first; }
+        }
+        if root.category != 2 : Label { width: 20px; text: root.detail.relation.to-uppercase(); horizontal-alignment: center; color: Theme.muted; }
+        if root.category != 2 : Rectangle { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px;
+            if root.header : Label { x: 76px; width: parent.width - self.x; text: root.category == 1 ? "PARTNER" : root.opponent ? "ALLY" : "OPPONENT"; color: Theme.muted; font-size: Theme.small; }
+            if !root.header : Identity { pick: root.detail.second; }
+        }
+        Label { width: 88px; text: !root.header ? root.detail.games : root.category == 2 ? "PATCH GAMES" : "30-DAY GAMES"; horizontal-alignment: right; font-size: root.header ? Theme.small : Theme.normal; color: Theme.muted; }
+        Label { width: 68px; text: root.header ? "WINRATE" : root.detail.impact.rate; horizontal-alignment: right; font-size: root.header ? Theme.small : Theme.heading; color: root.header ? Theme.muted : Theme.rating(root.detail.impact.winrate); }
+        if root.header : Label { width: 78px; text: "IMPACT"; horizontal-alignment: right; font-size: Theme.small; color: Theme.muted; }
+        if !root.header : Value { width: 78px; metric: root.detail.impact; horizontal-alignment: right; }
     }
     component DraftColumns inherits HorizontalLayout {
         in property <bool> header;
@@ -392,6 +414,9 @@ slint::slint! {
         in-out property <string> preview-key;
         in-out property <int> preview-slot: -1;
         in-out property <int> category: 0;
+        in-out property <bool> head-to-head: true;
+        property <color> team-color: root.opponent ? Theme.opponent : Theme.ally;
+        function show-category(index: int) { root.category = index; root.refresh(); }
         function show-preview(row: Row) {
             root.focus-key = ""; root.preview-key = row.key; root.preview-slot = row.slot;
             root.analysis = true; root.category = 5; root.refresh();
@@ -587,63 +612,91 @@ slint::slint! {
                     }
                     if root.save-error != "" : Label { text: root.save-error; color: #ff907d; height: 24px; }
                     if root.analysis : VerticalLayout {
-                        spacing: 12px; vertical-stretch: 1;
+                        spacing: 6px; vertical-stretch: 1;
                         HorizontalLayout {
                             height: 34px; spacing: 7px;
-                            if root.focus-key != "" : Avatar { width: 34px; height: 34px; icon: root.focused-pick.icon; }
-                            Label { text: root.focus-key != "" ? root.focused-pick.name.to-uppercase() + " · " + root.focused-pick.role : root.preview-title == "" ? "Current draft" : root.preview-title; font-weight: 600; font-size: 16px; }
+                            if root.focus-key != "" || root.preview-key != "" : Avatar { width: 34px; height: 34px; icon: root.focused-pick.icon; }
+                            Label { text: root.focus-key != "" ? root.focused-pick.name.to-uppercase() + " · " + root.focused-pick.role : root.preview-title == "" ? "CURRENT DRAFT" : root.preview-title.to-uppercase(); font-weight: 600; font-size: Theme.heading; }
                             if root.focus-key != "" : Chip { width: 100px; caption: "Team view"; press => {root.focus-key = ""; root.refresh();} }
                             if root.preview-title != "" : Chip { caption: "Clear preview"; width: 112px; press => {root.preview-key = ""; root.refresh();} }
-                            for side[i] in ["Ally", "Opponent"] : Chip {
+                            for side[i] in ["ALLY", "OPPONENT"] : AnalysisTab {
                                 width: 90px; caption: side; active: root.opponent == (i == 1); accent: i == 0 ? Theme.ally : Theme.opponent;
-                                press => { root.opponent = i == 1; root.focus-key = ""; root.preview-key = ""; root.refresh(); }
+                                press => { if self.active { return; } root.opponent = i == 1; root.focus-key = ""; root.preview-key = ""; root.refresh(); }
                             }
                         }
                         if root.focus-key != "" : HorizontalLayout {
                             height: 32px; spacing: 5px;
-                            Label { width: 75px; text: "Set role"; color: #bababf; }
+                            Label { width: 75px; text: "Set role"; color: Theme.muted; }
                             for role[i] in ["Top", "Jungle", "Mid", "ADC", "Support"] : Chip {
                                 caption: role; active: root.focus-role == i; press => {root.move-role(i);}
                             }
                             if root.live && root.role-edits : Chip { caption: "Reset roles"; width: 105px; press => {root.move-role(-1);} }
                         }
-                        if root.focus-key != "" : Label { height: 19px; font-size: 12px; color: #b0b0bc;
+                        if root.focus-key != "" : Label { height: 19px; font-size: 12px; color: Theme.muted;
                             text: root.live ? "Local only · Choosing a filled role swaps picks. Reset roles restores this team’s assignments." : "Choose a role to move this pick. Choosing a filled role swaps the two champions.";
                         }
                         HorizontalLayout {
-                            height: 84px; spacing: 6px;
+                            height: 80px; spacing: 5px;
                             for metric[i] in root.metrics : Rectangle {
-                                border-radius: 6px; background: i == 3 ? #202939 : Theme.primary;
-                                VerticalLayout { alignment: center; spacing: 6px;
-                                    Label { text: metric.title; horizontal-alignment: center; color: #b9baca; font-size: 13px; }
-                                    Value { metric: metric; horizontal-alignment: center; font-size: 22px; }
+                                property <int> target: i == 0 ? 2 : i == 1 ? 0 : 1;
+                                preferred-width: 0px; horizontal-stretch: 1;
+                                background: i == 3 ? root.team-color.with-alpha(0.12) : summary-hit.has-hover ? Theme.surface : Theme.primary;
+                                VerticalLayout { alignment: center; spacing: 2px;
+                                    Label { text: metric.title.to-uppercase(); horizontal-alignment: center; color: Theme.muted; font-size: Theme.normal; }
+                                    Label { text: metric.rate == "" ? metric.value : metric.rate; horizontal-alignment: center; font-size: 28px; font-weight: 600;
+                                        color: metric.rate == "" ? Theme.muted : Theme.rating(metric.winrate); }
+                                }
+                                summary-hit := TouchArea { enabled: i < 3; mouse-cursor: pointer;
+                                    accessible-role: button; accessible-label: metric.title + " · " + metric.value;
+                                    accessible-action-default => { if i < 3 { root.show-category(parent.target); } }
+                                    clicked => { root.show-category(parent.target); }
                                 }
                             }
                         }
-                        HorizontalLayout { spacing: 6px; height: 32px;
-                            if root.focus-key != "" || root.preview-key != "" : Chip { caption: "Pick guide"; active: root.category == 5; press => {root.category = 5; root.refresh();} }
-                            for title[i] in ["Matchups", "Duos", "Champions", "Insights", "Scaling"] : Chip { caption: root.focus-key != "" && i == 2 ? "Base strength" : (root.focus-key != "" || root.preview-key != "") && i == 3 ? "Team insights" : title; active: root.category == i; press => {root.category = i; root.refresh();} }
+                        HorizontalLayout { height: 36px;
+                            if root.focus-key != "" || root.preview-key != "" : AnalysisTab {
+                                caption: "PICK GUIDE"; active: root.category == 5; accent: root.team-color;
+                                press => {root.show-category(5);}
+                            }
+                            for title[i] in ["MATCHUPS", "DUOS", "CHAMPIONS", "INSIGHTS", "SCALING"] : AnalysisTab {
+                                caption: root.focus-key != "" && i == 2 ? "BASE STRENGTH" : title;
+                                size: root.width < 1140px ? Theme.small : Theme.normal;
+                                active: root.category == i; accent: root.team-color; press => {root.show-category(i);}
+                            }
+                        }
+                        if root.category == 0 : HorizontalLayout { height: 30px; spacing: 4px;
+                            Label { text: root.head-to-head ? "SAME ROLE" : "ALL ROLE PAIRS"; font-size: Theme.heading; font-weight: 600; }
+                            for mode[i] in ["HEAD 2 HEAD", "ALL"] : AnalysisTab {
+                                width: i == 0 ? 100px : 54px; size: Theme.small; caption: mode;
+                                active: root.head-to-head == (i == 0); accent: root.team-color;
+                                press => {root.head-to-head = i == 0; root.refresh();}
+                            }
                         }
                         if root.category == 4 : Rectangle {
-                            vertical-stretch: 1; background: Theme.background; border-radius: 7px;
-                            Label { x: 14px; y: 9px; height: 22px; width: parent.width - 28px; text: "Team scaling by game length (minutes)"; font-weight: 600; }
+                            vertical-stretch: 1; background: Theme.primary; border-radius: 6px;
+                            Label { x: 14px; y: 9px; height: 22px; width: parent.width - 28px; text: "SCALING  ·  GAME LENGTH IN MINUTES"; font-weight: 600; }
                             plot := Rectangle {
-                                x: 95px; y: 48px; width: parent.width - 110px; height: max(1px,parent.height - 146px);
+                                x: 88px; y: 46px; width: parent.width - 102px; height: max(1px,parent.height - 140px);
+                                for period in 5 : Rectangle {
+                                    x: period * plot.width / 5; y: 0px; width: plot.width / 5; height: plot.height + 86px;
+                                    background: band.has-hover ? Theme.surface : transparent;
+                                    band := TouchArea {}
+                                }
                                 for n[i] in [1,0,-1] : Rectangle {
                                     x: 0px; y: plot.height * i / 2; height: 1px; width: plot.width;
                                     background: i == 1 ? #777785 : Theme.border;
-                                    Label { x: -85px; y: -10px; height: 20px; width: 72px; horizontal-alignment: right; color: #b0b0bf; text: (50 + root.scale-span * n) + "%"; }
+                                    Label { x: -85px; y: -10px; height: 20px; width: 72px; horizontal-alignment: right; color: Theme.muted; text: (50 + root.scale-span * n) + "%"; }
                                 }
                                 for duration[i] in ["0–20", "20–25", "25–30", "30–35", "35+"] : Rectangle {
                                     x: (i + 0.5) * plot.width / 5; y: 0px; width: 1px; height: plot.height; background: Theme.border;
-                                    Label { width: 86px; x: -43px; y: plot.height + 10px; height: 21px; horizontal-alignment: center; text: duration; color: #b0b0bf; }
+                                    Label { width: 86px; x: -43px; y: plot.height + 10px; height: 21px; horizontal-alignment: center; text: duration; color: Theme.muted; }
                                     Label { width: 86px; x: -43px; y: plot.height + 37px; height: 21px; horizontal-alignment: center; text: root.ally-curve[i].label; color: Theme.ally; }
                                     Label { width: 86px; x: -43px; y: plot.height + 60px; height: 21px; horizontal-alignment: center; text: root.enemy-curve[i].label; color: Theme.opponent; }
                                 }
                                 Curve { points: root.ally-curve; tint: Theme.ally; }
                                 Curve { points: root.enemy-curve; tint: Theme.opponent; }
-                                Label { x: -81px; y: plot.height + 37px; height: 21px; width: 78px; text: "Ally"; color: Theme.ally; font-weight: 600; }
-                                Label { x: -81px; y: plot.height + 60px; height: 21px; width: 78px; text: "Opponent"; color: Theme.opponent; font-weight: 600; }
+                                Label { x: -81px; y: plot.height + 37px; height: 21px; width: 78px; text: "ALLY"; color: Theme.ally; font-weight: 600; }
+                                Label { x: -81px; y: plot.height + 60px; height: 21px; width: 78px; text: "OPPONENT"; color: Theme.opponent; font-weight: 600; }
                             }
                         }
                         if root.category == 3 || root.category == 5 : Rectangle {
@@ -664,32 +717,26 @@ slint::slint! {
                                 }
                             }
                         }
-                        if root.category < 3 : HorizontalLayout { height: 20px; spacing: 10px; padding-left: 12px; padding-right: 25px;
-                            Label { text: root.category == 0 ? "Champion vs. opponent" : root.category == 1 ? "Champion synergy" : "Champion strength"; color: Theme.muted; }
-                            Label { text: root.category == 2 ? "Patch games" : "30-day games"; width: 105px; horizontal-alignment: right; color: Theme.muted; }
-                            Label { text: "Impact"; width: 85px; horizontal-alignment: right; color: Theme.muted; }
-                        }
                         if root.category < 3 : Rectangle {
+                            height: 24px;
+                            AnalysisColumns { x: 0px; width: parent.width - 14px; header: true; category: root.category; opponent: root.opponent; }
+                        }
+                        if root.category < 3 : table-body := Rectangle {
                             vertical-stretch: 1;
-                            if root.details.length == 0 : Label { horizontal-alignment: center; color: Theme.muted;
-                                text: root.category == 0 ? "Pick a champion on each side to compare matchups." : root.category == 1 ? "Pick two champions on this team to see synergy." : root.ignore-winrates ? "Base winrates are off. Turn them on in Settings for individual strength." : "Pick a champion to see individual strength.";
+                            if root.details.length == 0 : Label { horizontal-alignment: center; color: Theme.muted; wrap: word-wrap;
+                                text: root.category == 0 ? root.head-to-head ? "No same-role matchups yet. Choose All to compare across roles." : "Pick a champion on each side to compare matchups." : root.category == 1 ? "Pick two champions on this team to see synergy." : root.ignore-winrates ? "Base winrates are off. Turn them on in Settings for individual strength." : "Pick a champion to see individual strength.";
                             }
                             ListView {
                                 visible: root.details.length > 0;
                                 for line[i] in root.details : Rectangle {
-                                    height: 58px; background: mod(i,2) == 0 ? Theme.primary : Theme.background;
-                                    HorizontalLayout { padding-left: 12px; padding-right: 12px; spacing: 10px;
-                                        Identity { pick: line.first; horizontal-stretch: 1; }
-                                        if line.relation != "" : Label { width: 24px; text: line.relation; horizontal-alignment: center; color: Theme.muted; }
-                                        if line.relation != "" : Identity { pick: line.second; horizontal-stretch: 1; }
-                                        Label { text: line.games; width: 105px; horizontal-alignment: right; color: #b2b2be; }
-                                        Value { metric: line.impact; width: 85px; horizontal-alignment: right; }
-                                    }
+                                    height: 48px; background: hover.has-hover ? Theme.surface : mod(i,2) == 0 ? Theme.primary : Theme.background;
+                                    AnalysisColumns { x: 0px; width: table-body.width - 14px; category: root.category; opponent: root.opponent; detail: line; }
+                                    hover := TouchArea {}
                                 }
                             }
                         }
                         Label { height: 42px; wrap: word-wrap; color: Theme.muted; font-size: 13px;
-                            text: root.category == 5 ? "Pair effects use 30-day data and aren’t additive. Possible picks show pair fit, not full draft scores. pp = percentage points." : root.category == 4 ? "50% is each team’s own baseline, not its chance to win. Gaps mean there isn’t enough data for that time window." : root.category == 3 ? "Green favors the selected team; red flags a risk. Estimates change as picks come in. pp = percentage points." : "Impact is measured against 50% in percentage points. Pair scores account for champion strength. Overall includes both teams.";
+                            text: root.category == 5 ? "Pair effects use 30-day data and aren’t additive. Possible picks show pair fit, not full draft scores. pp = percentage points." : root.category == 4 ? "50% is each team’s own baseline, not its chance to win. Gaps mean there isn’t enough data for that time window." : root.category == 3 ? "Green favors the selected team; red flags a risk. Estimates change as picks come in. pp = percentage points." : "Impact is the adjusted winrate minus 50% in percentage points. Team winrate includes all pairs on both teams.";
                         }
                     }
                     if !root.analysis : VerticalLayout {

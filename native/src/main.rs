@@ -134,6 +134,8 @@ fn metric(title: &str, rate: f64, absolute: bool) -> Metric {
         title: title.into(),
         value,
         direction,
+        rate: percent(rate),
+        winrate: rate as f32,
     }
 }
 impl Board {
@@ -199,6 +201,7 @@ impl Board {
                 && !team.iter().chain(enemy).flatten().any(|k| k == &key)
         }) {
             w.set_preview_title(format!("Preview: {} · {}", champion.name, ROLES[slot]).into());
+            w.set_focused_pick(self.pick(Some(&key), slot));
             trial[slot] = Some(key);
         } else {
             w.set_preview_key(SharedString::new());
@@ -291,7 +294,9 @@ impl Board {
                         (_, factor) => factor,
                     };
                     let (a, b, relation) = match (w.get_category(), factor) {
-                        (0, Matchup(a, b)) => (a, self.pick(enemy[b].as_deref(), b), "vs"),
+                        (0, Matchup(a, b)) if !w.get_head_to_head() || a == b => {
+                            (a, self.pick(enemy[b].as_deref(), b), "vs")
+                        }
                         (1, Duo(a, b)) => (a, self.pick(trial[b].as_deref(), b), "+"),
                         (2, Champion(a)) => (a, Pick::default(), ""),
                         _ => return,
@@ -299,6 +304,8 @@ impl Board {
                     let mut impact = metric("", row.rate, false);
                     if row.games == 0.0 && !relation.is_empty() {
                         impact.value = "—".into();
+                        impact.rate = "—".into();
+                        impact.direction = 0;
                     }
                     rows.push((
                         row.rate,
@@ -325,7 +332,11 @@ impl Board {
                 )
             })
             .unwrap_or(summary);
-        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if w.get_category() == 0 {
+            rows.sort_by_key(|(_, row)| (row.first.slot, row.second.slot));
+        } else {
+            rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        }
         w.set_details(model(rows.into_iter().map(|(_, row)| row).collect()));
         let strength = if individual.is_some() {
             "Base strength"
@@ -337,19 +348,19 @@ impl Board {
                 Metric {
                     title: strength.into(),
                     value: "Off".into(),
-                    direction: 0,
+                    ..Default::default()
                 }
             } else {
                 metric(strength, summary.champions, false)
             },
-            metric("Duos", summary.duos, false),
             metric("Matchups", summary.matchups, false),
+            metric("Duos", summary.duos, false),
             if guide {
                 metric("Team winrate", team_rate, true)
             } else if focus.is_some() {
                 metric("Combined", summary.overall, false)
             } else {
-                metric("Overall", summary.overall, true)
+                metric("Winrate", summary.overall, true)
             },
         ]));
     }
@@ -388,6 +399,7 @@ impl Board {
             pinned: false,
             name: champ.map_or(key.unwrap_or_default(), |c| &c.name).into(),
             role: ROLES[slot].into(),
+            slot: slot as i32,
             art: Default::default(),
             hovering: false,
             icon: champ
@@ -1063,6 +1075,35 @@ mod tests {
     }
 
     #[test]
+    fn analysis_controls_at_minimum_width() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.set_metrics(model(vec![Metric::default(); 4]));
+        w.set_analysis(true);
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(980, 635));
+        let click = |x, y| click_at(&w, &screen, x, y);
+        click(773., 302.);
+        assert!(!w.get_head_to_head());
+        click(692., 302.);
+        assert!(w.get_head_to_head());
+        click(250., 200.);
+        assert_eq!(w.get_category(), 2);
+        click(565., 200.);
+        assert_eq!(w.get_category(), 1);
+        click(405., 200.);
+        assert_eq!(w.get_category(), 0);
+        click(742., 265.);
+        assert_eq!(w.get_category(), 4);
+        w.set_preview_key("103".into());
+        click(658., 136.);
+        assert_eq!(w.get_preview_key(), "103");
+        click(753., 136.);
+        assert!(w.get_opponent() && w.get_preview_key().is_empty());
+    }
+
+    #[test]
     fn draft_table_targets_at_minimum_width() {
         use std::cell::Cell;
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -1421,6 +1462,16 @@ mod tests {
         w.set_analysis(true);
         board.render(&w);
         capture("analysis");
+        w.set_preview_key("22".into());
+        w.set_preview_slot(3);
+        w.set_category(5);
+        board.render(&w);
+        capture("analysis-preview");
+        w.set_category(4);
+        board.render(&w);
+        capture("analysis-scaling");
+        w.set_preview_key(SharedString::new());
+        w.set_category(0);
         w.set_analysis(false);
         w.set_settings_open(true);
         board.render(&w);
@@ -1443,6 +1494,25 @@ mod tests {
         .map(|team| team.map(|key| Some(key.into())));
         board.render(&w);
         capture("full");
+        w.set_analysis(true);
+        board.render(&w);
+        assert_eq!(w.get_details().row_count(), 5);
+        capture("analysis-lanes");
+        w.set_head_to_head(false);
+        board.render(&w);
+        assert_eq!(w.get_details().row_count(), 25);
+        w.set_head_to_head(true);
+        w.set_opponent(true);
+        w.set_category(1);
+        board.render(&w);
+        assert_eq!(w.get_details().row_count(), 10);
+        capture("analysis-opponent-duos");
+        w.set_category(3);
+        board.render(&w);
+        capture("analysis-insights");
+        w.set_opponent(false);
+        w.set_category(0);
+        w.set_analysis(false);
         board.receive(&w, Message::League(live));
         if let Ok(bytes) = fs::read("target/Thresh.jpg") {
             let gray = data::thumbnail(&bytes, true).unwrap();
@@ -1640,6 +1710,13 @@ mod tests {
         w.set_analysis(true);
         board.render(&w);
         assert_eq!(w.get_metrics().row_data(3).unwrap().value, candidate.rate);
+        assert_eq!(w.get_details().row_count(), 1);
+        let lane = w.get_details().row_data(0).unwrap();
+        assert_eq!((lane.first.slot, lane.second.slot), (2, 2));
+        assert_eq!(w.get_focused_pick().key, candidate.key);
+        w.set_head_to_head(false);
+        board.render(&w);
+        assert_eq!(w.get_metrics().row_data(3).unwrap().value, candidate.rate);
         assert_eq!(w.get_details().row_count(), 2);
         assert_eq!(board.teams, original);
         assert_eq!(w.get_ally_rate(), baseline);
@@ -1654,7 +1731,7 @@ mod tests {
         board.render(&w);
         let guide = w.get_insights();
         assert_eq!(
-            w.get_metrics().row_data(2).unwrap().value,
+            w.get_metrics().row_data(1).unwrap().value,
             candidate.matchup.exact
         );
         assert_eq!(w.get_metrics().row_data(3).unwrap().value, candidate.rate);

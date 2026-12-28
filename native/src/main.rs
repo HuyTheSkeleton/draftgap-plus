@@ -224,13 +224,46 @@ fn mix(data: &Data, team: &Team) -> DamageMix {
         .into(),
     }
 }
-fn reading(row: &draft::Contribution, title: &str, reverse: bool) -> ui::Reading {
-    let rate = |value| percent(if reverse { 1.0 - value } else { value });
+fn report_risk(scoring: draft::Scoring) -> SharedString {
+    let level = ["Very low", "Low", "Medium", "High", "Very high"][scoring.risk.min(4)];
+    format!(
+        "{level} risk · {:.0} prior games",
+        scoring.prior_games_count()
+    )
+    .into()
+}
+fn reading(
+    row: &draft::Contribution,
+    title: &str,
+    reverse: bool,
+    scoring: draft::Scoring,
+) -> ui::Reading {
+    let orient = |rate: f64| if reverse { 1.0 - rate } else { rate };
+    let adjusted = orient(row.rate);
+    let observed = row.observed().map(orient);
+    let kind = match row.factor {
+        draft::Factor::Champion(_) => "Base",
+        draft::Factor::Matchup(..) => "Matchup",
+        draft::Factor::Duo(..) => "Duo",
+    };
+    let explanation = if observed.is_none() {
+        "No games for this sample. A missing rate is not a 50% result."
+    } else if matches!(row.factor, draft::Factor::Champion(_)) {
+        "Observed uses this patch’s games in this role. The model adds prior games at the 30-day rate (50% if missing). Lower risk gives that baseline more weight."
+    } else {
+        "Both rates remove individual strength. Games average both 30-day reports, rounded up. Only adjusted adds prior games at expected strength, pulling small samples toward 50%."
+    };
     ui::Reading {
         title: title.into(),
-        adjusted: rate(row.rate),
-        observed: row.observed().map_or_else(|| "—".into(), rate),
+        kind: kind.into(),
+        adjusted: observed.map_or_else(|| "—".into(), |_| percent(adjusted)),
+        adjusted_wr: adjusted as f32,
+        observed: observed.map_or_else(|| "—".into(), percent),
+        observed_wr: observed.unwrap_or_default() as f32,
+        has_observed: observed.is_some(),
         games: format!("{:.0}", row.games.ceil()).into(),
+        risk_label: report_risk(scoring),
+        explanation: explanation.into(),
     }
 }
 fn metric(title: &str, rate: f64, absolute: bool) -> Metric {
@@ -255,6 +288,9 @@ fn metric(title: &str, rate: f64, absolute: bool) -> Metric {
         direction,
         rate: percent(rate),
         winrate: rate as f32,
+        available: true,
+        jump_target: -1,
+        ..Default::default()
     }
 }
 impl Board {
@@ -470,234 +506,512 @@ impl Board {
         w.set_enemy_curve(curve(theirs));
         w.set_scale_span((span * 100.).round() as i32);
     }
-    fn summary_metrics(summary: &draft::Summary) -> Vec<Metric> {
-        vec![
-            metric("Champions", summary.champions, true),
-            metric("Matchups", summary.matchups, true),
-            metric("Duos", summary.duos, true),
-            metric("Winrate", summary.overall, true),
-        ]
-    }
-    fn contribution_rows(
-        &self,
-        data: &Data,
-        scoring: draft::Scoring,
-        team: &Team,
-        enemy: &Team,
-    ) -> Vec<ui::ContributionRow> {
-        let mut champions: HashMap<usize, f64> = HashMap::new();
-        let mut duos: Vec<(usize, usize, f64)> = Vec::new();
-        let mut matchups: Vec<(usize, usize, f64)> = Vec::new();
-        scoring.analyze(&data.current, &data.history, team, enemy, |row| {
-            match row.factor {
-                draft::Factor::Champion(role) => {
-                    champions.insert(role, draft::winrate_to_rating(row.rate));
-                }
-                draft::Factor::Duo(a, b) => {
-                    duos.push((a, b, draft::winrate_to_rating(row.rate)));
-                }
-                draft::Factor::Matchup(a, b) => {
-                    matchups.push((a, b, draft::winrate_to_rating(row.rate)));
-                }
-            }
-        });
-        let mut rows = Vec::new();
-        for (role, slot) in team.iter().enumerate() {
-            let Some(key) = slot else { continue };
-            let base_rating = champions.get(&role).copied().unwrap_or(0.0);
-            let matchup_rating: f64 = matchups
-                .iter()
-                .filter(|(a, _, _)| *a == role)
-                .map(|(_, _, rating)| *rating)
-                .sum();
-            let duo_rating: f64 = duos
-                .iter()
-                .filter(|(a, b, _)| *a == role || *b == role)
-                .map(|(_, _, rating)| *rating / 2.0)
-                .sum();
-            let total_rating = base_rating + matchup_rating + duo_rating;
-            let base = draft::rating_to_winrate(base_rating);
-            let matchup = draft::rating_to_winrate(matchup_rating);
-            let duo = draft::rating_to_winrate(duo_rating);
-            let total = draft::rating_to_winrate(total_rating);
-            rows.push(ui::ContributionRow {
-                role: role as i32,
-                pick: self.pick(Some(key), role),
-                base: percent(base),
-                base_wr: base as f32,
-                matchup: percent(matchup),
-                matchup_wr: matchup as f32,
-                duo: percent(duo),
-                duo_wr: duo as f32,
-                total: percent(total),
-                total_wr: total as f32,
-                delta: format!("{:+.2}%", (total - 0.5) * 100.0).into(),
-                delta_value: (total - 0.5) as f32,
-            });
-        }
-        rows
-    }
-    fn champion_rows(
-        &self,
-        data: &Data,
-        scoring: draft::Scoring,
-        team: &Team,
-        enemy: &Team,
-    ) -> Vec<ui::ChampionRow> {
-        let mut rows = Vec::new();
-        scoring.analyze(&data.current, &data.history, team, enemy, |row| {
-            if let draft::Factor::Champion(role) = row.factor {
-                if let Some(key) = team[role].as_deref() {
-                    rows.push(ui::ChampionRow {
-                        reading: reading(&row, &self.pick(Some(key), role).name, false),
-                        role: role as i32,
-                        pick: self.pick(Some(key), role),
-                        rate: percent(row.rate),
-                        winrate: row.rate as f32,
-                        games: format!("{:.0}", row.games).into(),
-                    });
-                }
-            }
-        });
-        rows
-    }
-    fn matchup_rows(
-        &self,
-        data: &Data,
-        scoring: draft::Scoring,
-        team: &Team,
-        enemy: &Team,
-        head_to_head: bool,
-    ) -> Vec<ui::MatchupRow> {
-        let mut rows = Vec::new();
-        scoring.analyze(&data.current, &data.history, team, enemy, |row| {
-            if let draft::Factor::Matchup(a, b) = row.factor {
-                if head_to_head && a != b {
-                    return;
-                }
-                let Some(ally_key) = team[a].as_deref() else {
-                    return;
-                };
-                let Some(enemy_key) = enemy[b].as_deref() else {
-                    return;
-                };
-                let ally_rate = row.rate;
-                let opponent_rate = 1.0 - ally_rate;
-                let ally = self.pick(Some(ally_key), a);
-                let opponent = self.pick(Some(enemy_key), b);
-                let (ally_name, enemy_name) = (&ally.name, &opponent.name);
-                rows.push(ui::MatchupRow {
-                    ally_sample: reading(&row, &format!("{ally_name} vs {enemy_name}"), false),
-                    enemy_sample: reading(&row, &format!("{enemy_name} vs {ally_name}"), true),
-                    ally,
-                    opponent,
-                    ally_rate: percent(ally_rate),
-                    ally_wr: ally_rate as f32,
-                    opponent_rate: percent(opponent_rate),
-                    opponent_wr: opponent_rate as f32,
-                    ally_wins: ally_rate > 0.5,
-                });
-            }
-        });
-        rows.sort_by_key(|row| (row.ally.slot, row.opponent.slot));
-        rows
-    }
-    fn duo_rows(
-        &self,
-        data: &Data,
-        scoring: draft::Scoring,
-        team: &Team,
-        enemy: &Team,
-    ) -> Vec<ui::DuoRow> {
-        let mut rows = Vec::new();
-        scoring.analyze(&data.current, &data.history, team, enemy, |row| {
-            if let draft::Factor::Duo(a, b) = row.factor {
-                let Some(first_key) = team[a].as_deref() else {
-                    return;
-                };
-                let Some(second_key) = team[b].as_deref() else {
-                    return;
-                };
-                let first = self.pick(Some(first_key), a);
-                let second = self.pick(Some(second_key), b);
-                let label = format!("{} + {}", first.name, second.name);
-                rows.push(ui::DuoRow {
-                    reading: reading(&row, &label, false),
-                    first,
-                    second,
-                    rate: percent(row.rate),
-                    winrate: row.rate as f32,
-                    games: format!("{:.0}", row.games).into(),
-                });
-            }
-        });
-        rows.sort_by_key(|row| (row.first.slot, row.second.slot));
-        rows
-    }
     fn analysis_overview(&self, w: &DraftWindow, data: &Data, team: &Team, enemy: &Team) {
-        let scoring = self.prefs.scoring;
-        let ally_summary = scoring.analyze(&data.current, &data.history, team, enemy, |_| {});
-        let enemy_summary = scoring.analyze(&data.current, &data.history, enemy, team, |_| {});
-        let matchups = self.matchup_rows(data, scoring, team, enemy, w.get_head_to_head());
-        let total_winrate = ally_summary.overall * 100.0;
-        let top = matchups
-            .iter()
-            .find(|row| row.ally.slot == 0 && row.opponent.slot == 0)
-            .map(|row| f64::from(row.ally_wr) * 100.0);
-        let mid = matchups
-            .iter()
-            .find(|row| row.ally.slot == 2 && row.opponent.slot == 2)
-            .map(|row| f64::from(row.ally_wr) * 100.0);
-        let top_losing = top.is_some_and(|wr| wr < 47.0);
-        let mid_losing = mid.is_some_and(|wr| wr < 47.0);
-        let (dodge_state, dodge_message) = if total_winrate <= 42.0 || (top_losing && mid_losing) {
-            let message = if total_winrate <= 42.0 {
-                format!("DODGE: Critical winrate ({total_winrate:.2}%)")
-            } else {
-                format!(
-                    "DODGE: Solo lanes countered ({:.2}% / {:.2}%)",
-                    top.unwrap_or(50.0),
-                    mid.unwrap_or(50.0)
-                )
-            };
-            (2, message)
-        } else if top_losing || mid_losing || total_winrate < 50.0 {
-            (
-                1,
-                "Difficult but winnable. Play to your win conditions.".to_string(),
-            )
-        } else {
-            (0, String::new())
+        use slint::Model;
+        use std::cmp::Ordering;
+
+        struct Sort {
+            column: i32,
+            descending: bool,
+        }
+        impl Sort {
+            fn compare<T: PartialOrd>(&self, a: T, b: T) -> Ordering {
+                let order = a.partial_cmp(&b).unwrap_or(Ordering::Equal);
+                if self.descending {
+                    order.reverse()
+                } else {
+                    order
+                }
+            }
+
+            fn name(&self, a: &Pick, b: &Pick) -> Ordering {
+                self.compare(a.name.to_lowercase(), b.name.to_lowercase())
+            }
+
+            fn measured<T: PartialOrd>(&self, a: Option<T>, b: Option<T>) -> Ordering {
+                match (a, b) {
+                    (Some(a), Some(b)) => self.compare(a, b),
+                    (a, b) => b.is_some().cmp(&a.is_some()),
+                }
+            }
+        }
+        let columns = w.get_overview_sort_col();
+        let directions = w.get_overview_sort_desc();
+        let sort = |index| Sort {
+            column: columns.row_data(index).unwrap_or(-1),
+            descending: directions.row_data(index).unwrap_or(false),
         };
-        let insights: Vec<ui::Insight> = scoring
-            .insights(&data.current, &data.history, team, enemy)
+        let games = |count: f64| SharedString::from(format!("{:.0}", count.ceil()));
+        let winner = |rate: f64| {
+            if rate > 0.5 {
+                1
+            } else if rate < 0.5 {
+                -1
+            } else {
+                0
+            }
+        };
+        let delta = |rate: f64| -> SharedString {
+            if (rate - 0.5).abs() < 0.00005 {
+                "0.00 pp".into()
+            } else {
+                format!("{:+.2} pp", (rate - 0.5) * 100.0).into()
+            }
+        };
+
+        #[derive(Default, Clone, Copy)]
+        struct Credit {
+            base: f64,
+            sampled_base: bool,
+            matchup: Option<f64>,
+            duo: Option<f64>,
+        }
+        impl Credit {
+            fn total(self) -> f64 {
+                self.base + self.matchup.unwrap_or_default() + self.duo.unwrap_or_default()
+            }
+        }
+        let scoring = self.prefs.scoring;
+        let mut insights: Vec<_> = scoring
+            .composition_insights(&data.current, &data.history, team, enemy)
             .into_iter()
             .map(|item| ui::Insight {
                 title: item.title.into(),
                 message: item.message.into(),
                 direction: item.direction,
+                ..Default::default()
             })
             .collect();
-        let (good, bad): (Vec<_>, Vec<_>) =
-            insights.into_iter().partition(|item| item.direction >= 0);
-        w.set_ally_summary(model(Self::summary_metrics(&ally_summary)));
-        w.set_enemy_summary(model(Self::summary_metrics(&enemy_summary)));
-        w.set_ally_contributions(model(self.contribution_rows(data, scoring, team, enemy)));
-        w.set_enemy_contributions(model(self.contribution_rows(data, scoring, enemy, team)));
-        w.set_ally_champions(model(self.champion_rows(data, scoring, team, enemy)));
-        w.set_enemy_champions(model(self.champion_rows(data, scoring, enemy, team)));
-        w.set_matchups(model(matchups));
-        w.set_ally_duos(model(self.duo_rows(data, scoring, team, enemy)));
-        w.set_enemy_duos(model(self.duo_rows(data, scoring, enemy, team)));
+        let mut losing = Vec::new();
+        let mut summaries = Vec::new();
+        let head_to_head = w.get_head_to_head();
+        let mut matchups = Vec::new();
+        let mut matchup_games = 0.0;
+        let mut matchup_rating = 0.0;
+        for (side, (team, enemy)) in [(team, enemy), (enemy, team)].into_iter().enumerate() {
+            let mut credit = [Credit::default(); 5];
+            let mut champions = Vec::new();
+            let mut duos = Vec::new();
+            let mut champion_games = 0.0;
+            let mut duo_games = 0.0;
+            let summary =
+                self.prefs
+                    .scoring
+                    .analyze(&data.current, &data.history, team, enemy, |row| {
+                        let rating = draft::winrate_to_rating(row.rate);
+                        if row.games > 0.0 {
+                            let pair = match row.factor {
+                                draft::Factor::Duo(3, 4) => Some((
+                                    if side == 0 {
+                                        "Ally bot duo"
+                                    } else {
+                                        "Enemy bot duo"
+                                    },
+                                    3,
+                                    4,
+                                    true,
+                                )),
+                                draft::Factor::Matchup(a, b)
+                                    if side == 0 && a == b && matches!(a, 0 | 2) =>
+                                {
+                                    let label = if a == 0 { "Top matchup" } else { "Mid matchup" };
+                                    if row.rate < 0.47 {
+                                        losing.push(label);
+                                    }
+                                    Some((label, a, b, false))
+                                }
+                                _ => None,
+                            };
+                            if let Some((title, a, b, duo)) = pair {
+                                if let Some(direction) =
+                                    draft::pair_direction(row.rate, if side == 0 { 1 } else { -1 })
+                                {
+                                    insights.push(ui::Insight {
+                                        title: title.into(),
+                                        direction,
+                                        first: self.pick(team[a].as_deref(), a),
+                                        second: self.pick(
+                                            (if duo { team } else { enemy })[b].as_deref(),
+                                            b,
+                                        ),
+                                        first_enemy: side == 1,
+                                        second_enemy: !duo || side == 1,
+                                        has_pair: true,
+                                        relation: if duo { "+" } else { "vs" }.into(),
+                                        headline: format!(
+                                            "{} ({})",
+                                            percent(row.rate),
+                                            delta(row.rate)
+                                        )
+                                        .into(),
+                                        ..Default::default()
+                                    });
+                                }
+                            }
+                        }
+                        match row.factor {
+                            draft::Factor::Champion(role) => {
+                                credit[role].base = rating;
+                                credit[role].sampled_base = row.games > 0.0;
+                                champion_games += row.games;
+                                let pick = self.pick(team[role].as_deref(), role);
+                                let entry = ui::ChampionRow {
+                                    reading: reading(&row, &pick.name, false, self.prefs.scoring),
+                                    role: role as i32,
+                                    pick,
+                                    rate: if row.games > 0.0 {
+                                        percent(row.rate)
+                                    } else {
+                                        "—".into()
+                                    },
+                                    winrate: row.rate as f32,
+                                    games: games(row.games),
+                                };
+                                champions.push((entry, row.games, row.rate));
+                            }
+                            draft::Factor::Duo(a, b) => {
+                                if row.games > 0.0 {
+                                    for role in [a, b] {
+                                        *credit[role].duo.get_or_insert(0.0) += rating / 2.0;
+                                    }
+                                }
+                                duo_games += row.games;
+                                let first = self.pick(team[a].as_deref(), a);
+                                let second = self.pick(team[b].as_deref(), b);
+                                let label = format!("{} + {}", first.name, second.name);
+                                let entry = ui::DuoRow {
+                                    reading: reading(&row, &label, false, self.prefs.scoring),
+                                    first,
+                                    second,
+                                    rate: if row.games > 0.0 {
+                                        percent(row.rate)
+                                    } else {
+                                        "—".into()
+                                    },
+                                    winrate: row.rate as f32,
+                                    games: games(row.games),
+                                    has_sample: row.games > 0.0,
+                                };
+                                duos.push((entry, row.games, row.rate));
+                            }
+                            draft::Factor::Matchup(a, b) => {
+                                // Head to Head filters evidence, never either team's contribution.
+                                if row.games > 0.0 {
+                                    *credit[a].matchup.get_or_insert(0.0) += rating;
+                                }
+                                if side != 0 || (head_to_head && a != b) {
+                                    return;
+                                }
+                                matchup_games += row.games;
+                                matchup_rating += rating;
+                                let ally = self.pick(team[a].as_deref(), a);
+                                let opponent = self.pick(enemy[b].as_deref(), b);
+                                let forward = format!("{} vs {}", ally.name, opponent.name);
+                                let reverse = format!("{} vs {}", opponent.name, ally.name);
+                                let entry = ui::MatchupRow {
+                                    ally_sample: reading(&row, &forward, false, self.prefs.scoring),
+                                    enemy_sample: reading(&row, &reverse, true, self.prefs.scoring),
+                                    ally,
+                                    opponent,
+                                    games: games(row.games),
+                                    has_sample: row.games > 0.0,
+                                    ally_rate: percent(row.rate),
+                                    ally_wr: row.rate as f32,
+                                    opponent_rate: percent(1.0 - row.rate),
+                                    opponent_wr: (1.0 - row.rate) as f32,
+                                    winner: winner(row.rate),
+                                };
+                                matchups.push((entry, row.games, row.rate));
+                            }
+                        }
+                    });
+
+            // Scoring visits roles and role pairs in order. Stable sorts preserve that
+            // order for ties and reset, without comparing formatted text or Slint floats.
+            let mut rows = Vec::new();
+            for (role, slot) in team.iter().enumerate() {
+                let Some(key) = slot else { continue };
+                let c = credit[role];
+                let base = draft::rating_to_winrate(c.base);
+                let matchup = draft::rating_to_winrate(c.matchup.unwrap_or_default());
+                let duo = draft::rating_to_winrate(c.duo.unwrap_or_default());
+                let total = draft::rating_to_winrate(c.total());
+                let sampled = c.sampled_base || c.matchup.is_some() || c.duo.is_some();
+                rows.push(ui::ContributionRow {
+                    role: role as i32,
+                    pick: self.pick(Some(key), role),
+                    base: if c.sampled_base {
+                        percent(base)
+                    } else {
+                        "—".into()
+                    },
+                    base_wr: base as f32,
+                    has_matchup: c.matchup.is_some(),
+                    matchup: percent(matchup),
+                    matchup_wr: matchup as f32,
+                    has_duo: c.duo.is_some(),
+                    duo: percent(duo),
+                    duo_wr: duo as f32,
+                    total: if sampled {
+                        percent(total)
+                    } else {
+                        "—".into()
+                    },
+                    total_wr: total as f32,
+                    delta: if sampled { delta(total) } else { "—".into() },
+                    delta_value: (total - 0.5) as f32,
+                });
+            }
+            let total = draft::rating_to_winrate(credit.iter().map(|c| c.total()).sum());
+            let contribution_footer = ui::ContributionFooter {
+                valid: champion_games > 0.0
+                    || duo_games > 0.0
+                    || credit.iter().any(|c| c.matchup.is_some()),
+                label: "Total".into(),
+                base: if champion_games > 0.0 {
+                    percent(summary.champions)
+                } else {
+                    "—".into()
+                },
+                base_wr: summary.champions as f32,
+                has_matchup: credit.iter().any(|c| c.matchup.is_some()),
+                matchup: percent(summary.matchups),
+                matchup_wr: summary.matchups as f32,
+                has_duo: credit.iter().any(|c| c.duo.is_some()),
+                duo: percent(summary.duos),
+                duo_wr: summary.duos as f32,
+                total: percent(total),
+                total_wr: total as f32,
+                delta: delta(total),
+                delta_value: (total - 0.5) as f32,
+            };
+            let order = sort(side);
+            rows.sort_by(|a, b| {
+                let x = credit[a.role as usize];
+                let y = credit[b.role as usize];
+                match order.column {
+                    0 => order.compare(a.role, b.role),
+                    1 => order.name(&a.pick, &b.pick),
+                    2 => order.measured(
+                        x.sampled_base.then_some(x.base),
+                        y.sampled_base.then_some(y.base),
+                    ),
+                    3 => order.measured(x.matchup, y.matchup),
+                    4 => order.measured(x.duo, y.duo),
+                    5 | 6 => order.compare(x.total(), y.total()),
+                    _ => Ordering::Equal,
+                }
+            });
+
+            let order = sort(2 + side);
+            champions.sort_by(|(a, ag, ar), (b, bg, br)| match order.column {
+                0 => order.compare(a.role, b.role),
+                1 => order.name(&a.pick, &b.pick),
+                2 => order.compare(ag, bg),
+                3 => order.measured(
+                    a.reading.has_observed.then_some(*ar),
+                    b.reading.has_observed.then_some(*br),
+                ),
+                _ => Ordering::Equal,
+            });
+            let champion_footer = ui::ChampionFooter {
+                valid: champion_games > 0.0,
+                label: "Total".into(),
+                games: games(champion_games),
+                rate: percent(summary.champions),
+                winrate: summary.champions as f32,
+            };
+            let champions = model(champions.into_iter().map(|entry| entry.0).collect());
+
+            let order = sort(5 + side);
+            duos.sort_by(|(a, ag, ar), (b, bg, br)| match order.column {
+                0 => order.compare(a.first.slot, b.first.slot),
+                1 => order.name(&a.first, &b.first),
+                2 => order.compare(a.second.slot, b.second.slot),
+                3 => order.name(&a.second, &b.second),
+                4 => order.compare(ag, bg),
+                5 => order.measured(a.has_sample.then_some(*ar), b.has_sample.then_some(*br)),
+                _ => Ordering::Equal,
+            });
+            let duo_footer = ui::DuoFooter {
+                valid: duo_games > 0.0,
+                label: "Total".into(),
+                games: games(duo_games),
+                rate: percent(summary.duos),
+                winrate: summary.duos as f32,
+            };
+            summaries.push((
+                summary,
+                [
+                    champion_games > 0.0,
+                    contribution_footer.has_matchup,
+                    duo_games > 0.0,
+                ],
+            ));
+            let duos = model(duos.into_iter().map(|entry| entry.0).collect());
+            if side == 0 {
+                w.set_ally_contributions(model(rows));
+                w.set_ally_contrib_footer(contribution_footer);
+                w.set_ally_champions(champions);
+                w.set_ally_champ_footer(champion_footer);
+                w.set_ally_duos(duos);
+                w.set_ally_duo_footer(duo_footer);
+            } else {
+                w.set_enemy_contributions(model(rows));
+                w.set_enemy_contrib_footer(contribution_footer);
+                w.set_enemy_champions(champions);
+                w.set_enemy_champ_footer(champion_footer);
+                w.set_enemy_duos(duos);
+                w.set_enemy_duo_footer(duo_footer);
+            }
+        }
+
+        let order = sort(4);
+        matchups.sort_by(|(a, ag, ar), (b, bg, br)| match order.column {
+            0 => order.compare(a.ally.slot, b.ally.slot),
+            1 => order.name(&a.ally, &b.ally),
+            2 => order.compare(ag, bg),
+            3 => order.measured(a.has_sample.then_some(*ar), b.has_sample.then_some(*br)),
+            4 => order.measured(
+                a.has_sample.then_some(a.winner),
+                b.has_sample.then_some(b.winner),
+            ),
+            5 => order.compare(a.opponent.slot, b.opponent.slot),
+            6 => order.name(&a.opponent, &b.opponent),
+            7 => order.measured(a.has_sample.then_some(-*ar), b.has_sample.then_some(-*br)),
+            _ => Ordering::Equal,
+        });
+        let rate = draft::rating_to_winrate(matchup_rating);
+        w.set_matchup_footer(ui::MatchupFooter {
+            valid: matchup_games > 0.0,
+            label: "Total".into(),
+            games: games(matchup_games),
+            ally_rate: percent(rate),
+            ally_wr: rate as f32,
+            opponent_rate: percent(1.0 - rate),
+            opponent_wr: (1.0 - rate) as f32,
+            winner: winner(rate),
+        });
+        w.set_matchups(model(matchups.into_iter().map(|entry| entry.0).collect()));
+
+        let available = summaries.iter().any(|(_, samples)| samples.contains(&true));
+        let cards = |(summary, samples): &(draft::Summary, [bool; 3])| {
+            model(
+                [
+                    (
+                        "Champions",
+                        "Base strength",
+                        summary.champions,
+                        1,
+                        samples[0],
+                    ),
+                    ("Matchups", "Vs opponents", summary.matchups, 2, samples[1]),
+                    ("Duos", "Pair synergy", summary.duos, 3, samples[2]),
+                    ("Winrate", "Team estimate", summary.overall, 0, available),
+                ]
+                .into_iter()
+                .map(|(title, definition, rate, target, sampled)| {
+                    let off = target == 1 && scoring.ignore_champion_winrates;
+                    let mut m = metric(title, rate, true);
+                    m.definition = definition.into();
+                    m.available = sampled && !off;
+                    if m.available {
+                        m.jump_target = target;
+                    } else {
+                        m.rate = if off { "Off" } else { "—" }.into();
+                        m.value = m.rate.clone();
+                    }
+                    m
+                })
+                .collect(),
+            )
+        };
+        w.set_ally_summary(cards(&summaries[0]));
+        w.set_enemy_summary(cards(&summaries[1]));
+        let ally = &summaries[0].0;
+        let enemy_summary = &summaries[1].0;
+        let overall = ally.overall;
+        let (state, title, reason) = if !available {
+            (
+                0,
+                "No estimate yet",
+                "Add picks with available samples".to_string(),
+            )
+        } else if overall <= 0.42 {
+            (
+                2,
+                "Critical draft",
+                format!(
+                    "Estimated ally winrate {} is at or below 42%",
+                    percent(overall)
+                ),
+            )
+        } else if losing.len() == 2 {
+            (
+                2,
+                "Critical draft",
+                "Top and mid are both below 47% adjusted".into(),
+            )
+        } else if let Some(lane) = losing.first() {
+            (
+                1,
+                "Solo lane risk",
+                format!(
+                    "{lane} below 47% adjusted · Ally estimate {}",
+                    percent(overall)
+                ),
+            )
+        } else if (overall - 0.5).abs() < 0.00005 {
+            (0, "Even draft", "Neither side has a measurable edge".into())
+        } else {
+            let rating = draft::winrate_to_rating;
+            let factors = [
+                (
+                    "base strength",
+                    rating(ally.champions) - rating(enemy_summary.champions),
+                ),
+                ("matchups", rating(ally.matchups)),
+                (
+                    "duo synergy",
+                    rating(ally.duos) - rating(enemy_summary.duos),
+                ),
+            ];
+            let (factor, _) = factors
+                .into_iter()
+                .max_by(|a, b| {
+                    if overall > 0.5 {
+                        a.1.total_cmp(&b.1)
+                    } else {
+                        b.1.total_cmp(&a.1)
+                    }
+                })
+                .unwrap();
+            let (state, title) = if overall > 0.5 {
+                (3, "Ally advantage")
+            } else {
+                (1, "Opponent advantage")
+            };
+            (
+                state,
+                title,
+                format!(
+                    "Ally estimate {} · Biggest factor: {factor}",
+                    percent(overall)
+                ),
+            )
+        };
+        w.set_dodge_state(state);
+        w.set_dodge_title(title.into());
+        w.set_dodge_message(reason.into());
+        insights.sort_by_key(|item| -item.direction);
+        let (good, bad) = insights.into_iter().partition(|item| item.direction >= 0);
         w.set_insights_good(model(good));
         w.set_insights_bad(model(bad));
-        w.set_dodge_state(dodge_state);
-        w.set_dodge_message(dodge_message.into());
         self.scaling_curves(w, data, team, enemy);
     }
     fn analysis(&self, w: &DraftWindow, data: &Data, team: &Team, enemy: &Team, bans: &[String]) {
         if w.get_category() == -1 {
-            self.analysis_overview(w, data, team, enemy);
+            self.analysis_overview(w, data, &self.teams[0], &self.teams[1]);
             return;
         }
         let focus_key = w.get_focus_key();
@@ -779,6 +1093,7 @@ impl Board {
                         title: title.into(),
                         message: item.message.into(),
                         direction: item.direction,
+                        ..Default::default()
                     }
                 })
                 .collect();
@@ -816,7 +1131,7 @@ impl Board {
                     rows.push((
                         row.rate,
                         Detail {
-                            reading: reading(&row, label.trim(), false),
+                            reading: reading(&row, label.trim(), false, self.prefs.scoring),
                             first,
                             second: b,
                             relation: relation.into(),
@@ -884,6 +1199,15 @@ impl Board {
         // A linked champion sees the same hypothetical draft, even across teams.
         let mut teams = self.teams.clone();
         if !preview.key.is_empty() {
+            if !data.current.champions.contains_key(preview.key.as_str())
+                || teams
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .any(|key| key == preview.key.as_str())
+            {
+                return Default::default();
+            }
             let Some(slot) = teams[preview_enemy as usize].get_mut(preview.slot as usize) else {
                 return Default::default();
             };
@@ -913,7 +1237,7 @@ impl Board {
             use draft::Factor::*;
             let (other, relation) = match row.factor {
                 Champion(a) if a == role => {
-                    base = reading(&row, &pick.name, false);
+                    base = reading(&row, &pick.name, false, scoring);
                     return;
                 }
                 Matchup(a, b) if a == role => (self.pick(enemy[b].as_deref(), b), "vs"),
@@ -924,31 +1248,59 @@ impl Board {
                 _ => return,
             };
             let label = format!("{} {relation} {}", pick.name, other.name);
-            lines.push(Detail {
-                first: pick.clone(),
-                second: other,
-                relation: relation.into(),
-                games: format!("{:.0}", row.games.ceil()).into(),
-                impact: metric("", row.rate, false),
-                reading: reading(&row, &label, false),
-            });
+            let sample = reading(&row, &label, false, scoring);
+            lines.push((
+                row.rate,
+                Detail {
+                    first: pick.clone(),
+                    second: other,
+                    relation: relation.into(),
+                    games: sample.games.clone(),
+                    impact: metric("", row.rate, false),
+                    reading: sample,
+                },
+            ));
         });
-        lines.sort_by(|a, b| {
-            b.relation
-                .cmp(&a.relation)
-                .then_with(|| b.impact.winrate.total_cmp(&a.impact.winrate))
-        });
+        lines
+            .sort_by(|(ar, a), (br, b)| b.relation.cmp(&a.relation).then_with(|| br.total_cmp(ar)));
+        let games = data.current.champion_games(&pick.key, role);
+        let insights = self.hover_hints(games, summary.champions, &lines);
+        let sampled = |relation: &str| {
+            lines
+                .iter()
+                .any(|(_, line)| line.relation == relation && line.reading.has_observed)
+        };
+        let matchup = sampled("vs");
+        let duo = sampled("+");
         let mut metrics = vec![];
+        let mut card = |title, rate, available: bool| {
+            let mut m = metric(title, rate, true);
+            if !available {
+                m.available = false;
+                m.rate = "—".into();
+                m.value = "—".into();
+            }
+            metrics.push(m);
+        };
         if !scoring.ignore_champion_winrates {
-            metrics.push(metric("Base strength", summary.champions, true));
+            card("Base strength", summary.champions, base.has_observed);
         }
-        metrics.extend([
-            metric("Matchups", summary.matchups, true),
-            metric("Duos", summary.duos, true),
-            metric("Combined", summary.overall, true),
-        ]);
+        card("Matchups", summary.matchups, matchup);
+        card("Duos", summary.duos, duo);
+        card(
+            "Combined",
+            summary.overall,
+            base.has_observed || matchup || duo,
+        );
         ui::Report {
-            lines: model(lines),
+            insights,
+            risk_label: report_risk(scoring),
+            summary_note: if scoring.ignore_champion_winrates {
+                "Base off. Combined uses this pick’s matchups and full duo effects in rating space, not team winrate. pp = percentage points from 50%."
+            } else {
+                "Combined uses this pick’s base, matchups and full duo effects in rating space, not team winrate. pp = percentage points from 50%."
+            }.into(),
+            lines: model(lines.into_iter().map(|(_, line)| line).collect()),
             metrics: model(metrics),
             base,
             build: build_url(&champion.id, ROLES[role], &self.prefs.site)
@@ -957,11 +1309,14 @@ impl Board {
         }
     }
     fn hints(&self, enemy: bool, row: &Row) -> ModelRc<ui::HoverHint> {
-        let report = self.report(enemy, &row.pick, enemy, &row.pick);
-        self.hover_hints(row, &report)
+        self.report(enemy, &row.pick, enemy, &row.pick).insights
     }
-    fn hover_hints(&self, row: &Row, report: &ui::Report) -> ModelRc<ui::HoverHint> {
-        use slint::Model;
+    fn hover_hints(
+        &self,
+        games: f64,
+        base: f64,
+        lines: &[(f64, Detail)],
+    ) -> ModelRc<ui::HoverHint> {
         let mut hints = vec![];
         let mut add = |title: &str, message: String, direction| {
             hints.push(ui::HoverHint {
@@ -971,25 +1326,23 @@ impl Board {
                 ..Default::default()
             })
         };
-        if !self.prefs.scoring.ignore_champion_winrates {
-            if let Some(base) = report.metrics.row_data(0) {
-                let label = if base.winrate >= 0.51 {
-                    "Strong overall"
-                } else if base.winrate <= 0.49 {
-                    "Weak overall"
-                } else {
-                    "Average overall"
-                };
-                add(
-                    label,
-                    format!("{:.1}%", base.winrate * 100.),
-                    if base.winrate >= 0.5 { 1 } else { -1 },
-                );
-            }
+        if games > 0.0 && !self.prefs.scoring.ignore_champion_winrates {
+            let label = if base >= 0.51 {
+                "Strong overall"
+            } else if base <= 0.49 {
+                "Weak overall"
+            } else {
+                "Average overall"
+            };
+            add(
+                label,
+                format!("{:.1}%", base * 100.),
+                if base >= 0.5 { 1 } else { -1 },
+            );
         }
-        if row.games_value >= 75000.0 || row.games_value <= 10000.0 {
-            let popular = row.games_value >= 75000.0;
-            let mut games = row.games.to_string();
+        if games >= 75_000.0 || (games > 0.0 && games <= 10_000.0) {
+            let popular = games >= 75_000.0;
+            let mut games = format!("{games:.0}");
             let mut end = games.len();
             while end > 3 {
                 end -= 3;
@@ -1010,36 +1363,42 @@ impl Board {
             ("vs", "Strong against", "Weak against"),
         ] {
             for (label, sign) in [(strong, 1), (weak, -1)] {
-                let mut pairs: Vec<_> = report
-                    .lines
+                let mut pairs: Vec<_> = lines
                     .iter()
-                    .filter(|line| {
+                    .filter(|(rate, line)| {
                         line.relation == relation
+                            && line.reading.has_observed
                             && if sign == 1 {
-                                line.impact.winrate >= 0.51
+                                *rate >= 0.51
                             } else {
-                                line.impact.winrate <= 0.49
+                                *rate <= 0.49
                             }
                     })
                     .collect();
                 if pairs.is_empty() {
                     continue;
                 }
-                if sign < 0 {
-                    pairs.sort_by(|a, b| a.impact.winrate.total_cmp(&b.impact.winrate));
-                }
+                pairs.sort_by(|a, b| {
+                    if sign < 0 {
+                        a.0.total_cmp(&b.0)
+                    } else {
+                        b.0.total_cmp(&a.0)
+                    }
+                });
                 let pairs = pairs
                     .into_iter()
                     .take(3)
-                    .map(|line| ui::HoverPair {
-                        name: line.second.name,
-                        icon: line.second.icon,
-                        effect: format!("{:+.1}%", (line.impact.winrate - 0.5) * 100.).into(),
+                    .map(|(rate, line)| ui::HoverPair {
+                        name: line.second.name.clone(),
+                        icon: line.second.icon.clone(),
+                        pick: line.second.clone(),
+                        effect: format!("{:+.1} pp", (rate - 0.5) * 100.).into(),
                     })
                     .collect();
                 hints.push(ui::HoverHint {
                     title: label.into(),
                     direction: sign,
+                    relation: relation.into(),
                     pairs: model(pairs),
                     ..Default::default()
                 });
@@ -1252,7 +1611,7 @@ impl Board {
             w.set_import_count(0);
         }
         let role = w.get_filter() as usize;
-        if role < 5 && self.teams[w.get_opponent() as usize][role].is_some() {
+        if !w.get_analysis() && role < 5 && self.teams[w.get_opponent() as usize][role].is_some() {
             w.set_filter(-1);
         }
         w.set_connected(
@@ -1529,7 +1888,10 @@ impl Board {
             w.set_live_position(-1);
             if let Some(position) = live.ally_position(live.next) {
                 let role = live.slots[0][position];
-                w.set_opponent(false);
+                // A new ally turn must not move an active opponent preview onto our team.
+                if !w.get_analysis() || w.get_preview_key().is_empty() {
+                    w.set_opponent(false);
+                }
                 w.set_live_position(position as i32);
                 w.set_filter(assigned[0][role].map_or(-1, |r| r as i32));
             }
@@ -1547,9 +1909,44 @@ impl Board {
         }
         if bans.iter().any(|k| k == w.get_preview_key().as_str()) {
             w.set_preview_key(SharedString::new());
-        }
-        if w.get_report_open() && bans.iter().any(|k| k == w.get_trial_pick().key.as_str()) {
             w.invoke_close_reports();
+        } else if w.get_report_open()
+            && bans.iter().any(|k| {
+                k == w.get_trial_pick().key.as_str() || k == w.get_report_pick().key.as_str()
+            })
+        {
+            w.invoke_close_reports();
+        }
+    }
+
+    fn refresh_live_report(&self, w: &DraftWindow) {
+        if !w.get_report_open() {
+            if w.get_reading_open() {
+                w.invoke_close_reports();
+            }
+            return;
+        }
+        // Samples are snapshots; a role swap can change both the pair and its baseline.
+        w.invoke_close_reading();
+        let enemy = w.get_report_enemy();
+        let trial = w.get_trial_pick();
+        let key = w.get_report_pick().key;
+        let pick = if !trial.key.is_empty() && trial.key == key {
+            trial.clone()
+        } else if let Some(role) = self.teams[enemy as usize]
+            .iter()
+            .position(|p| p.as_deref() == Some(key.as_str()))
+        {
+            self.pick(Some(&key), role)
+        } else {
+            w.invoke_close_reports();
+            return;
+        };
+        let report = self.report(enemy, &pick, w.get_trial_enemy(), &trial);
+        if slint::Model::row_count(&report.metrics) == 0 {
+            w.invoke_close_reports();
+        } else {
+            w.invoke_refresh_report(enemy, pick, report);
         }
     }
 
@@ -1648,8 +2045,10 @@ impl Board {
                 {
                     w.set_card_menu(false);
                 }
-                if entering_or_leaving || old_teams != self.teams {
+                if entering_or_leaving {
                     w.invoke_close_reports();
+                } else if old_teams != self.teams {
+                    self.refresh_live_report(w);
                 }
                 return;
             }
@@ -1736,6 +2135,35 @@ fn clear_filters(w: &DraftWindow) {
     w.set_opponent(false);
 }
 fn setup_reports(w: &DraftWindow, board: &Rc<RefCell<Board>>) {
+    let state = board.clone();
+    let weak = w.as_weak();
+    w.on_sort_overview(move |table, column| {
+        use slint::Model;
+        let Some(w) = weak.upgrade() else { return };
+        let mut cols: Vec<_> = w.get_overview_sort_col().iter().collect();
+        let mut desc: Vec<_> = w.get_overview_sort_desc().iter().collect();
+        let i = table as usize;
+        let initial = match table {
+            4 => matches!(column, 2..=4 | 7),
+            5 | 6 => column >= 4,
+            _ => column >= 2,
+        };
+        if cols[i] != column {
+            cols[i] = column;
+            desc[i] = initial;
+        } else if desc[i] == initial {
+            desc[i] = !initial;
+        } else {
+            cols[i] = -1;
+            desc[i] = false;
+        }
+        w.set_overview_sort_col(model(cols));
+        w.set_overview_sort_desc(model(desc));
+        let b = state.borrow();
+        if let Some(data) = &b.data {
+            b.analysis_overview(&w, data, &b.teams[0], &b.teams[1]);
+        }
+    });
     let state = board.clone();
     w.on_load_report(move |enemy, pick, preview_enemy, preview| {
         state.borrow().report(enemy, &pick, preview_enemy, &preview)
@@ -3174,23 +3602,172 @@ mod tests {
         assert!(w.get_rows().iter().all(|r| r.slot != 4 && r.key != "111"));
     }
 
+    fn report_data() -> Data {
+        let dataset = || {
+            draft::Dataset::parse(
+                br#"{"version":"16.1","championData":{
+            "1":{"id":"Annie","name":"Annie","statsByRole":{"2":{"games":75000,"wins":37500,
+                "matchup":{"2":{"2":{"games":2000,"wins":1200}}}}}},
+            "2":{"id":"Olaf","name":"Olaf","statsByRole":{"2":{"games":10000,"wins":5000}}},
+            "3":{"id":"Galio","name":"Galio","statsByRole":{}}
+        }}"#,
+            )
+            .unwrap()
+        };
+        Data {
+            current: dataset(),
+            history: dataset(),
+            cached: false,
+        }
+    }
+
+    #[test]
+    fn report_samples_and_links_follow_the_preview_perspective() {
+        let mut board = Board::default();
+        board.data = Some(report_data());
+        board.teams[1][2] = Some("2".into());
+        board.teams[0][4] = Some("3".into());
+        let trial = board.pick(Some("1"), 2);
+        let report = board.report(false, &trial, false, &trial);
+        assert_eq!(report.base.kind, "Base");
+        assert_eq!(report.base.games, "75000");
+        assert_eq!(report.insights.row_data(1).unwrap().message, "75,000 games");
+        let pair = report
+            .insights
+            .iter()
+            .find(|hint| hint.relation == "vs")
+            .unwrap();
+        let opponent = pair.pairs.row_data(0).unwrap().pick;
+        assert_eq!(opponent.name, "Olaf");
+        let sample = report.lines.row_data(0).unwrap().reading;
+        assert_eq!(sample.kind, "Matchup");
+        assert_eq!(sample.games, "1000");
+        assert_eq!(sample.observed, "60.00%");
+        assert_eq!(sample.adjusted, "55.00%");
+        assert!(sample.risk_label.contains("1000"));
+        let missing = report.lines.row_data(1).unwrap().reading;
+        assert_eq!(missing.kind, "Duo");
+        assert!(!missing.has_observed);
+        assert_eq!(missing.adjusted, "—");
+        assert_eq!(missing.observed, "—");
+        assert!(!report.metrics.row_data(2).unwrap().available);
+
+        let linked = board.report(true, &opponent, false, &trial);
+        let reverse = linked
+            .lines
+            .iter()
+            .find(|line| line.second.key == "1")
+            .unwrap()
+            .reading;
+        assert_eq!(reverse.observed, "40.00%");
+        assert_eq!(reverse.adjusted, "45.00%");
+        let data = board.data.as_ref().unwrap();
+        let mut team = board.teams[0].clone();
+        team[2] = Some("1".into());
+        let scoring = board.prefs.scoring;
+        scoring.analyze(
+            &data.current,
+            &data.history,
+            &team,
+            &board.teams[1],
+            |row| {
+                if matches!(row.factor, draft::Factor::Matchup(2, 2)) {
+                    let flipped = reading(&row, "Olaf vs Annie", true, scoring);
+                    assert_eq!(flipped.adjusted_wr, reverse.adjusted_wr);
+                    assert_eq!(flipped.observed_wr, reverse.observed_wr);
+                }
+            },
+        );
+        board.prefs.scoring.ignore_champion_winrates = true;
+        board.prefs.scoring.risk = 4;
+        board.teams[0] = team;
+        let actual = board.report(false, &trial, false, &Pick::default());
+        assert!(actual.base.title.is_empty());
+        assert_eq!(actual.metrics.row_count(), 3);
+        assert_eq!(actual.insights.row_count(), 2);
+        assert_eq!(actual.insights.row_data(0).unwrap().title, "Popular pick");
+        assert_eq!(actual.lines.row_data(0).unwrap().reading.adjusted, "58.00%");
+        assert!(actual.risk_label.contains("250"));
+        assert_eq!(
+            board
+                .report(false, &trial, false, &trial)
+                .metrics
+                .row_count(),
+            0
+        );
+    }
+
+    #[test]
+    fn live_reports_refresh_roles_and_dismiss_invalid_samples_and_trials() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        let board = Rc::new(RefCell::new(Board::default()));
+        setup_reports(&w, &board);
+        board
+            .borrow_mut()
+            .receive(&w, Message::Loaded(Ok(report_data())));
+        let mut event = select_event(None);
+        if let Event::Draft { enemies, .. } = &mut event {
+            enemies[2] = Some("2".into());
+        }
+        let update = |event: &Event| {
+            board
+                .borrow_mut()
+                .receive(&w, Message::League(event.clone()))
+        };
+        update(&event);
+        let opponent = board.borrow().pick(Some("2"), 2);
+        w.invoke_inspect(true, opponent, false);
+        w.invoke_decompose(w.get_report().base);
+        if let Event::Draft { enemies, .. } = &mut event {
+            enemies.swap(0, 2);
+        }
+        update(&event);
+        assert!(!w.get_reading_open() && w.get_report_open());
+        assert_eq!(w.get_report_pick().slot, 0);
+        assert!(!w.get_report().base.has_observed);
+        w.invoke_close_reports();
+        let trial = board.borrow().pick(Some("1"), 2);
+        w.invoke_inspect(false, trial, true);
+        if let Event::Draft { allies, .. } = &mut event {
+            allies[4] = Some("3".into());
+        }
+        update(&event);
+        assert!(w.get_report_open());
+        assert_eq!(w.get_report().lines.row_count(), 2);
+        assert!(board.borrow().teams[0][2].is_none());
+        if let Event::Draft { bans, .. } = &mut event {
+            bans.push("1".into());
+        }
+        update(&event);
+        assert!(!w.get_report_open());
+    }
+
     #[test]
     fn hover_numbers_use_compact_precision_without_rounding_thresholds() {
         let mut board = Board::default();
-        let report = ui::Report {
-            metrics: model(vec![metric("Base strength", 0.5098, true)]),
-            ..Default::default()
-        };
-        let row = |games: u32| Row {
-            games: games.to_string().into(),
-            games_value: games as f32,
-            ..Default::default()
-        };
-        let hints = board.hover_hints(&row(75_000), &report);
+        let hints = board.hover_hints(75_000., 0.5098, &[]);
         let strength = hints.row_data(0).unwrap();
         assert_eq!(strength.title, "Average overall");
         assert_eq!(strength.message, "51.0%");
-        assert_eq!(report.metrics.row_data(0).unwrap().rate, "50.98%");
+        assert_eq!(metric("Base strength", 0.5098, true).rate, "50.98%");
+        for (rate, label) in [
+            (0.509999999, "Average overall"),
+            (0.490000001, "Average overall"),
+            (0.51, "Strong overall"),
+            (0.49, "Weak overall"),
+        ] {
+            assert_eq!(
+                board
+                    .hover_hints(25_000., rate, &[])
+                    .row_data(0)
+                    .unwrap()
+                    .title,
+                label
+            );
+        }
+        assert_eq!(board.hover_hints(0., 0.5, &[]).row_count(), 0);
         assert_eq!(hints.row_data(1).unwrap().message, "75,000 games");
 
         board.prefs.scoring.ignore_champion_winrates = true;
@@ -3199,58 +3776,69 @@ mod tests {
             (10_000, "10,000 games"),
             (1_234_567, "1,234,567 games"),
         ] {
-            let hints = board.hover_hints(&row(games), &report);
+            let hints = board.hover_hints(f64::from(games), 0.52, &[]);
             assert_eq!(hints.row_count(), 1);
             assert_eq!(hints.row_data(0).unwrap().message, expected);
         }
         for games in [10_001, 74_999] {
-            assert_eq!(board.hover_hints(&row(games), &report).row_count(), 0);
+            assert_eq!(
+                board.hover_hints(f64::from(games), 0.52, &[]).row_count(),
+                0
+            );
         }
     }
 
     #[test]
     fn hover_pairs_keep_portraits_and_signed_effects_together() {
-        let line = |name: &str, relation: &str, rate, width| Detail {
-            second: Pick {
-                name: name.into(),
-                icon: ui::Portrait {
-                    w: width,
+        let line = |name: &str, relation: &str, rate, width| {
+            (
+                rate,
+                Detail {
+                    second: Pick {
+                        key: name.into(),
+                        name: name.into(),
+                        icon: ui::Portrait {
+                            w: width,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    relation: relation.into(),
+                    reading: ui::Reading {
+                        has_observed: true,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
-                ..Default::default()
-            },
-            relation: relation.into(),
-            impact: metric("", rate, false),
-            ..Default::default()
+            )
         };
-        let report = ui::Report {
-            lines: model(vec![
-                line("Ahri", "vs", 0.505, 48),
-                line("Zed", "vs", 0.49, 48),
-                line("Vi", "vs", 0.48, 48),
-                line("Lee Sin", "vs", 0.48, 0),
-                line("Leona", "vs", 0.46, 48),
-                line("Miss Fortune", "+", 0.51, 0),
-            ]),
-            ..Default::default()
-        };
-        let row = Row {
-            games_value: 25000.,
-            ..Default::default()
-        };
-        let hints = Board::default().hover_hints(&row, &report);
+        let lines = [
+            line("Ahri", "vs", 0.509999999, 48),
+            line("Zed", "vs", 0.49, 48),
+            line("Vi", "vs", 0.48, 48),
+            line("Lee Sin", "vs", 0.48, 0),
+            line("Leona", "vs", 0.46, 48),
+            line("Miss Fortune", "+", 0.51, 0),
+            line("Ashe", "+", 0.490000001, 0),
+        ];
+        let mut board = Board::default();
+        board.prefs.scoring.ignore_champion_winrates = true;
+        let hints = board.hover_hints(25_000., 0.5, &lines);
         assert_eq!(hints.row_count(), 2);
         let strong = hints.row_data(0).unwrap();
         assert_eq!(strong.title, "Strong with");
         let ally = strong.pairs.row_data(0).unwrap();
         assert_eq!(ally.name, "Miss Fortune");
-        assert_eq!(ally.effect, "+1.0%");
+        assert_eq!(strong.relation, "+");
+        assert_eq!(ally.pick.key, "Miss Fortune");
+        assert_eq!(ally.effect, "+1.0 pp");
         let weak = hints.row_data(1).unwrap();
         assert_eq!(weak.title, "Weak against");
         let pairs: Vec<_> = weak.pairs.iter().collect();
         assert_eq!(pairs.len(), 3);
         assert_eq!(pairs[0].name, "Leona");
-        assert_eq!(pairs[0].effect, "-4.0%");
+        assert_eq!(weak.relation, "vs");
+        assert_eq!(pairs[0].effect, "-4.0 pp");
         assert_eq!(pairs[1].name, "Vi");
         assert_eq!(pairs[1].icon.w, 48);
         assert_eq!(pairs[2].name, "Lee Sin");
@@ -3299,11 +3887,19 @@ mod tests {
         assert_eq!(matchup.second.key, "238");
         assert_ne!(matchup.reading.observed, "—");
         assert_eq!(matchup.reading.adjusted, matchup.impact.rate);
-        click(720., 300.);
+        assert!(matchup.reading.has_observed);
+        assert_eq!(report.risk_label, matchup.reading.risk_label);
+        assert_eq!(
+            report.insights.row_count(),
+            board.borrow().hints(false, &row).row_count()
+        );
+        // The first matchup follows the variable number of 36px insights and 5px gaps.
+        let matchup_y = 328. + 41. * report.insights.row_count() as f32;
+        click(720., matchup_y);
         assert!(w.get_reading_open());
         escape();
         assert!(!w.get_reading_open() && w.get_report_open());
-        click(240., 300.);
+        click(240., matchup_y);
         assert_eq!(w.get_report_pick().key, "238");
         assert_eq!(w.get_report().lines.row_count(), 2);
         assert!(w
@@ -3476,6 +4072,344 @@ mod tests {
         board.receive(&w, Message::League(Event::Lobby));
         assert!(board.pickable.is_none());
         assert_eq!(ranked(), original);
+    }
+
+    #[test]
+    #[ignore = "requires published datasets in native/target"]
+    fn overview_perspective_stays_canonical_across_entry_paths() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(1220, 790));
+        let board = Rc::new(RefCell::new(Board::default()));
+        setup_reports(&w, &board);
+        board
+            .borrow_mut()
+            .receive(&w, Message::Loaded(Ok(fixture_data())));
+
+        #[derive(Debug, PartialEq)]
+        struct OverviewSnapshot {
+            ally_rate: String,
+            enemy_rate: String,
+            ally_keys: Vec<String>,
+            enemy_keys: Vec<String>,
+            ally_summary: Vec<String>,
+            enemy_summary: Vec<String>,
+            ally_contrib: Vec<(String, String)>,
+            enemy_contrib: Vec<(String, String)>,
+            matchups: Vec<(String, String, String, String)>,
+            good: Vec<(String, i32)>,
+            bad: Vec<(String, i32)>,
+            ally_curve: Vec<String>,
+            enemy_curve: Vec<String>,
+            dodge_state: i32,
+            dodge_message: String,
+        }
+
+        let snapshot = |w: &DraftWindow| OverviewSnapshot {
+            ally_rate: w.get_ally_rate().to_string(),
+            enemy_rate: w.get_enemy_rate().to_string(),
+            ally_keys: w.get_allies().iter().map(|p| p.key.to_string()).collect(),
+            enemy_keys: w.get_enemies().iter().map(|p| p.key.to_string()).collect(),
+            ally_summary: w
+                .get_ally_summary()
+                .iter()
+                .map(|m| m.rate.to_string())
+                .collect(),
+            enemy_summary: w
+                .get_enemy_summary()
+                .iter()
+                .map(|m| m.rate.to_string())
+                .collect(),
+            ally_contrib: w
+                .get_ally_contributions()
+                .iter()
+                .map(|r| (r.pick.key.to_string(), r.total.to_string()))
+                .collect(),
+            enemy_contrib: w
+                .get_enemy_contributions()
+                .iter()
+                .map(|r| (r.pick.key.to_string(), r.total.to_string()))
+                .collect(),
+            matchups: w
+                .get_matchups()
+                .iter()
+                .map(|r| {
+                    (
+                        r.ally.key.to_string(),
+                        r.opponent.key.to_string(),
+                        r.ally_rate.to_string(),
+                        r.opponent_rate.to_string(),
+                    )
+                })
+                .collect(),
+            good: w
+                .get_insights_good()
+                .iter()
+                .map(|i| (i.title.to_string(), i.direction))
+                .collect(),
+            bad: w
+                .get_insights_bad()
+                .iter()
+                .map(|i| (i.title.to_string(), i.direction))
+                .collect(),
+            ally_curve: w
+                .get_ally_curve()
+                .iter()
+                .map(|p| p.label.to_string())
+                .collect(),
+            enemy_curve: w
+                .get_enemy_curve()
+                .iter()
+                .map(|p| p.label.to_string())
+                .collect(),
+            dodge_state: w.get_dodge_state(),
+            dodge_message: w.get_dodge_message().to_string(),
+        };
+
+        // 1. Ahri vs Zed must stay 51.17% / 48.83% regardless of entry side.
+        {
+            let mut b = board.borrow_mut();
+            b.manual[0][2] = Some("103".into());
+            b.manual[1][2] = Some("238".into());
+            w.set_opponent(false);
+            w.set_analysis(true);
+            w.set_category(-1);
+            b.render(&w);
+        }
+        let ahri_from_ally = snapshot(&w);
+        assert_eq!(ahri_from_ally.ally_rate, "51.17");
+        assert_eq!(ahri_from_ally.enemy_rate, "48.83");
+        assert_eq!(ahri_from_ally.ally_summary[3], "51.17%");
+        assert_eq!(ahri_from_ally.enemy_summary[3], "48.83%");
+        {
+            let mut b = board.borrow_mut();
+            w.set_opponent(true);
+            w.set_analysis(true);
+            w.set_category(-1);
+            b.render(&w);
+        }
+        assert_eq!(snapshot(&w), ahri_from_ally);
+
+        // 2. Full fixture: Garen/LeeSin/Ahri/Ashe/Thresh vs Darius/Vi/Zed/Jinx/Leona.
+        let full_allies = ["86", "64", "103", "22", "412"];
+        let full_enemies = ["122", "254", "238", "222", "89"];
+        {
+            let mut b = board.borrow_mut();
+            b.reset(&w, None);
+            b.manual = [
+                full_allies.map(|k| Some(k.into())),
+                full_enemies.map(|k| Some(k.into())),
+            ];
+            w.set_manual_opponent(false);
+            w.set_opponent(false);
+            w.set_analysis(true);
+            w.set_category(-1);
+            b.render(&w);
+        }
+        let canonical = snapshot(&w);
+        assert_eq!(canonical.ally_rate, "45.89");
+        assert_eq!(canonical.enemy_rate, "54.11");
+        assert_eq!(canonical.ally_summary[3], "45.89%");
+        assert_eq!(canonical.enemy_summary[3], "54.11%");
+        assert_eq!(canonical.ally_contrib[0].0, "86");
+        assert_eq!(canonical.enemy_contrib[0].0, "122");
+        assert_eq!(canonical.matchups[0].0, "86");
+        assert_eq!(canonical.matchups[0].1, "122");
+
+        assert_eq!(
+            w.get_ally_summary()
+                .iter()
+                .map(|m| m.jump_target)
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 0]
+        );
+        assert_eq!(w.get_ally_duo_footer().rate, canonical.ally_summary[2]);
+        assert_eq!(w.get_enemy_duo_footer().rate, canonical.enemy_summary[2]);
+        assert_eq!(w.get_ally_champ_footer().rate, canonical.ally_summary[0]);
+        assert_eq!(w.get_ally_contrib_footer().duo, canonical.ally_summary[2]);
+        let top = w
+            .get_insights_bad()
+            .iter()
+            .find(|i| i.title == "Top matchup")
+            .unwrap();
+        assert_eq!(
+            (top.first.key.as_str(), top.second.key.as_str()),
+            ("86", "122")
+        );
+        assert_eq!(top.headline, "47.35% (-2.65 pp)");
+        assert!(!canonical
+            .bad
+            .iter()
+            .any(|(title, _)| title == "Difficult draft"));
+        let lane_footer = w.get_matchup_footer().ally_rate;
+        w.invoke_sort_overview(0, 5);
+        assert!(w
+            .get_ally_contributions()
+            .iter()
+            .map(|r| r.total_wr)
+            .is_sorted_by(|a, b| a >= b));
+        assert_eq!(snapshot(&w).enemy_contrib, canonical.enemy_contrib);
+        w.invoke_sort_overview(0, 5);
+        assert!(w
+            .get_ally_contributions()
+            .iter()
+            .map(|r| r.total_wr)
+            .is_sorted());
+        w.invoke_sort_overview(0, 5);
+        assert_eq!(snapshot(&w), canonical);
+
+        screen.set_size(PhysicalSize::new(980, 635));
+        click_at(&w, &screen, 720., 250.);
+        let contribution_y = w.get_overview_scroll_y();
+        assert!(contribution_y < -200.);
+        w.set_overview_scroll_y(0.);
+        w.window()
+            .dispatch_event(platform::WindowEvent::KeyPressed {
+                text: platform::Key::Return.into(),
+            });
+        w.window()
+            .dispatch_event(platform::WindowEvent::KeyReleased {
+                text: platform::Key::Return.into(),
+            });
+        assert_eq!(w.get_overview_scroll_y(), contribution_y);
+        w.set_overview_scroll_y(0.);
+        click_at(&w, &screen, 400., 330.);
+        assert!(w.get_overview_scroll_y() < contribution_y);
+        w.set_overview_scroll_y(0.);
+
+        // 2a. Enter Overview from Opponent side.
+        {
+            let mut b = board.borrow_mut();
+            w.set_manual_opponent(true);
+            w.set_opponent(true);
+            w.set_analysis(true);
+            w.set_category(-1);
+            b.render(&w);
+        }
+        assert_eq!(snapshot(&w), canonical);
+
+        // 2b. Enter Overview automatically after the tenth pick on Opponent.
+        {
+            let mut b = board.borrow_mut();
+            b.reset(&w, None);
+            for (slot, key) in full_allies.iter().enumerate() {
+                b.assign(&w, key, slot as i32);
+            }
+            for (slot, key) in full_enemies.iter().enumerate() {
+                b.assign(&w, key, slot as i32);
+            }
+        }
+        assert!(w.get_analysis() && w.get_category() == -1 && w.get_opponent());
+        assert_eq!(snapshot(&w), canonical);
+
+        // 2c. Enter Overview from an opponent-focused tab.
+        {
+            let mut b = board.borrow_mut();
+            w.set_opponent(true);
+            w.set_category(1);
+            b.render(&w);
+            assert_eq!(w.get_details().row_count(), 10);
+            w.set_category(-1);
+            b.render(&w);
+        }
+        assert_eq!(snapshot(&w), canonical);
+
+        // 2d. Inspecting champions from both teams opens the correct champion and rate.
+        let ally_top = w.get_ally_contributions().row_data(0).unwrap();
+        let enemy_top = w.get_enemy_contributions().row_data(0).unwrap();
+        let (expected_garen, expected_darius) = {
+            let b = board.borrow();
+            let d = b.data.as_ref().unwrap();
+            let s = b.prefs.scoring;
+            (
+                percent(
+                    s.champion_summary(&d.current, &d.history, &b.teams[0], &b.teams[1], 0)
+                        .unwrap()
+                        .overall,
+                ),
+                percent(
+                    s.champion_summary(&d.current, &d.history, &b.teams[1], &b.teams[0], 0)
+                        .unwrap()
+                        .overall,
+                ),
+            )
+        };
+        w.invoke_inspect(false, ally_top.pick.clone(), false);
+        assert_eq!(w.get_report_pick().key, "86");
+        assert_eq!(
+            w.get_report().metrics.row_data(0).unwrap().rate,
+            ally_top.base
+        );
+        assert_eq!(
+            w.get_report().metrics.row_data(1).unwrap().rate,
+            ally_top.matchup
+        );
+        assert_eq!(
+            w.get_report().metrics.row_data(3).unwrap().rate,
+            expected_garen
+        );
+        w.invoke_close_reports();
+        w.invoke_inspect(true, enemy_top.pick.clone(), false);
+        assert_eq!(w.get_report_pick().key, "122");
+        assert_eq!(
+            w.get_report().metrics.row_data(0).unwrap().rate,
+            enemy_top.base
+        );
+        assert_eq!(
+            w.get_report().metrics.row_data(1).unwrap().rate,
+            enemy_top.matchup
+        );
+        assert_eq!(
+            w.get_report().metrics.row_data(3).unwrap().rate,
+            expected_darius
+        );
+        w.invoke_close_reports();
+
+        // 2e. Head-to-head vs All must not change verdict or full-team summaries.
+        {
+            let mut b = board.borrow_mut();
+            w.set_head_to_head(false);
+            b.render(&w);
+        }
+        assert_eq!(w.get_matchups().row_count(), 25);
+        assert_eq!(
+            w.get_ally_summary()
+                .iter()
+                .map(|m| m.rate.to_string())
+                .collect::<Vec<_>>(),
+            canonical.ally_summary
+        );
+        assert_eq!(
+            w.get_enemy_summary()
+                .iter()
+                .map(|m| m.rate.to_string())
+                .collect::<Vec<_>>(),
+            canonical.enemy_summary
+        );
+        assert_eq!(w.get_dodge_state(), canonical.dodge_state);
+        assert_eq!(
+            w.get_dodge_message().as_str(),
+            canonical.dodge_message.as_str()
+        );
+        assert_ne!(lane_footer, w.get_matchup_footer().ally_rate);
+        assert_eq!(w.get_matchup_footer().ally_rate, canonical.ally_summary[1]);
+        w.invoke_sort_overview(4, 2);
+        assert!(w
+            .get_matchups()
+            .iter()
+            .map(|r| r.games.parse::<u64>().unwrap())
+            .is_sorted_by(|a, b| a >= b));
+        w.set_ignore_winrates(true);
+        let mut b = board.borrow_mut();
+        b.prefs.scoring.ignore_champion_winrates = true;
+        b.render(&w);
+        let base = w.get_ally_summary().row_data(0).unwrap();
+        assert_eq!(base.rate, "Off");
+        assert!(!base.available && base.jump_target == -1);
+        assert_eq!(w.get_ally_champions().row_count(), 0);
+        assert_eq!(w.get_ally_duo_footer().rate, canonical.ally_summary[2]);
     }
 
     #[test]

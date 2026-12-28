@@ -30,6 +30,10 @@ impl Scoring {
         const PRIORS: [f64; 5] = [3000.0, 2000.0, 1000.0, 500.0, 250.0];
         PRIORS[self.risk.min(PRIORS.len() - 1)]
     }
+
+    pub fn prior_games_count(self) -> f64 {
+        self.prior_games()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -293,6 +297,10 @@ impl Dataset {
         self.role(key, role)
             .map(|data| data.stats)
             .unwrap_or_default()
+    }
+
+    pub fn champion_games(&self, key: &str, role: usize) -> f64 {
+        self.stats(key, role).games
     }
 }
 
@@ -626,14 +634,18 @@ fn scaling_change(history: &Dataset, team: &Team, prior_games: f64) -> Option<f6
     )
 }
 
-fn pair_insight(title: String, label: &str, rate: f64, side: i32) -> Option<Insight> {
-    let direction = if rate >= 0.51 {
-        side
+pub fn pair_direction(rate: f64, side: i32) -> Option<i32> {
+    if rate >= 0.51 {
+        Some(side)
     } else if rate <= 0.49 {
-        -side
+        Some(-side)
     } else {
-        return None;
-    };
+        None
+    }
+}
+
+fn pair_insight(title: String, label: &str, rate: f64, side: i32) -> Option<Insight> {
+    let direction = pair_direction(rate, side)?;
     Some(Insight {
         title,
         message: format!(
@@ -649,7 +661,7 @@ pub fn insights(current: &Dataset, history: &Dataset, team: &Team, enemy: &Team)
 }
 
 impl Scoring {
-    pub fn insights(
+    pub fn composition_insights(
         self,
         current: &Dataset,
         history: &Dataset,
@@ -685,6 +697,17 @@ impl Scoring {
             }
         }
 
+        result
+    }
+
+    pub fn insights(
+        self,
+        current: &Dataset,
+        history: &Dataset,
+        team: &Team,
+        enemy: &Team,
+    ) -> Vec<Insight> {
+        let mut result = self.composition_insights(current, history, team, enemy);
         let mut losing_lanes = Vec::new();
         let summary = self.analyze(current, history, team, enemy, |row| {
             if row.games == 0.0 {

@@ -2,6 +2,12 @@
 
 This standalone Rust/Slint preview is separate from the Tauri app. It supports manual drafts and read-only Windows League champion select (locked picks, bans and optional hover analysis). It defaults to medium risk and a 7,500 weekly game threshold. Application updates are not yet implemented.
 
+## Optional one-match diagnostic (Windows)
+
+Exit any existing native instance first (including the tray), then run `target\phase2\release\draftgap-native.exe --record-draft` from `native/` in PowerShell. A second launch only restores the first instance. Normal launches do not record. The flag adds no League requests and never changes League settings or draft actions.
+
+Look in `%LOCALAPPDATA%\DraftGapPlus\diagnostics\draft-*.log`. Each run creates a new local file with elapsed seconds, connection phases, aggregate lock/ban/hover and displayed row counts, and flags for local lock, order changes, redistributed picks, manual view and automatic minimization. Redistribution is a hint, not proof of a trade. `app_minimized` reflects the app's auto-minimize flag, not an independent measurement of window visibility. The log excludes player and champion identifiers, credentials, raw sessions and screenshots. Recording ends on the first lobby or draft after an observed game, after two hours, or on exit. Logs stay local until deleted; remove the file after reviewing it.
+
 ## Windows desktop
 
 Launching the native app again restores the existing window in your Windows session. Minimize sends it to the notification area; click the DG icon to restore it, or right-click for **Show DraftGap+** and **Exit**. If the tray icon cannot be created, minimize keeps the normal taskbar behavior. The window's **X** button exits the app rather than leaving it running.
@@ -31,7 +37,7 @@ The app downloads the public v5 patch and 30-day datasets from bucket.draftgap.c
 
 Live sync subscribes to champion-select session events over a read-only local WebSocket. After five quiet seconds in the lobby or two in champion select, it checks the current session over HTTPS. If the stream disconnects or misses a change, the app falls back to HTTPS polling (every second in the lobby, every 500 ms in select). It retries the subscription in the lobby after a 30-second cooldown.
 
-When champion select has ended and `League of Legends.exe` is running, the worker drops the session connection and checks the Windows process list every five seconds instead. It resumes discovery when the game exits. This standby behavior is independent of the minimize switch; the manual board stays usable.
+When champion select has ended and `League of Legends.exe` is running, the worker drops the session connection and checks the Windows process list every five seconds instead. It resumes discovery when the game exits. This standby behavior is independent of the minimize switch; the manual board stays usable during play. When the game ends, its final locked picks replace the manual board, retaining card order and scoring roles (including local corrections). Hovers and previews are excluded. You can edit the picks, open Draft Analysis or reset the draft. A dodge leaves the previous board intact. This only works for matches observed by the running app; no draft history is saved to disk.
 
 ## Run from the repository root
 
@@ -68,7 +74,7 @@ Open Draft Analysis to see the Overview page: dodge status, insights, ally and o
 
 Draft Analysis → Insights flags damage skew, solo matchups, bot synergy, difficult drafts and early-to-late scaling for the selected side. These are provisional while the teams are incomplete. Previewing a pick also updates the insights.
 
-With League running, enter champion select. Other players’ eligible intents appear with a HOVER badge. Analyze hovers defaults to Off: only locks affect scoring. Toggle it on and check that hovered roles and champions leave the suggested pool and return when cleared. Your own hover is ignored so it does not block recommendations. When it is an ally’s turn, the next open ally role is selected automatically. Sidebar cards show role probabilities; click a role icon to pin the champion to that role locally. Verify live picks replace the manual view, bans follow the Banned suggestions setting, and no UI action sends a pick to League. Leaving select should restore the manual board.
+With League running, enter champion select. Other players’ eligible intents appear with a HOVER badge. Analyze hovers defaults to Off: only locks affect scoring. Toggle it on and check that hovered roles and champions leave the suggested pool and return when cleared. Your own hover is ignored so it does not block recommendations. When it is an ally’s turn, the next open ally role is selected automatically. Sidebar cards show role probabilities; click a role icon to pin the champion to that role locally. Verify live picks replace the manual view, bans follow the Banned suggestions setting, and no UI action sends a pick to League. Verify a dodge restores the previous board and a completed game returns to that game's locked picks.
 
 Select an empty `PICK` card to filter by role. Click a locked champion or its role icon to inspect the pick and change its role locally. Hover a card to reveal Build and, in manual drafts only, × to remove. Grayscale artwork and a HOVER label distinguish tentative picks. Portraits stand in for missing splash art.
 

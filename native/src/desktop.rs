@@ -24,6 +24,9 @@ use tray_icon::{
 };
 use windows_sys::Win32::{
     Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, RECT, WAIT_OBJECT_0},
+    Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    },
     System::Threading::{CreateEventW, SetEvent, WaitForSingleObject, INFINITE},
     UI::WindowsAndMessaging::{
         GetWindowPlacement, SetWindowPlacement, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, WINDOWPLACEMENT,
@@ -219,16 +222,80 @@ impl Placement {
         })
     }
 
-    fn apply(&self, window: &Window) {
-        let Some(hwnd) = handle(window) else { return };
+    fn valid(&self) -> bool {
         let [left, top, right, bottom] = self.bounds;
-        if right <= left || bottom <= top {
-            return;
+        left < right && top < bottom
+    }
+
+    fn fit(&mut self, monitor: &MONITORINFO, center: bool) {
+        fn axis(start: i32, end: i32, origin: i32, available: i32, center: bool) -> (i32, i32) {
+            let size = end.saturating_sub(start).min(available);
+            let slack = available - size;
+            let start = if center {
+                origin + slack / 2
+            } else {
+                start.clamp(origin, origin + slack)
+            };
+            (start, start + size)
         }
-        // Windows adjusts workspace coordinates if the old display is gone.
+
+        // WINDOWPLACEMENT uses workspace coordinates: a top/left taskbar reduces
+        // the usable size but doesn't move the monitor's workspace origin.
+        let work = monitor.rcWork;
+        let [left, top, right, bottom] = self.bounds;
+        let (left, right) = axis(
+            left,
+            right,
+            monitor.rcMonitor.left,
+            work.right - work.left,
+            center,
+        );
+        let (top, bottom) = axis(
+            top,
+            bottom,
+            monitor.rcMonitor.top,
+            work.bottom - work.top,
+            center,
+        );
+        self.bounds = [left, top, right, bottom];
+    }
+
+    fn apply(window: &Window, saved: Option<Self>) {
+        let Some(hwnd) = handle(window) else { return };
+        let saved = saved.filter(Self::valid);
+        let center = saved.is_none();
+        let Some(mut placement) = saved.or_else(|| Self::capture(window).filter(Self::valid))
+        else {
+            return;
+        };
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the window is live and both rectangle and output buffer are initialized.
+        unsafe {
+            let monitor = if center {
+                MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+            } else {
+                let [left, top, right, bottom] = placement.bounds;
+                MonitorFromRect(
+                    &RECT {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    },
+                    MONITOR_DEFAULTTONEAREST,
+                )
+            };
+            if GetMonitorInfoW(monitor, &mut info) != 0 {
+                placement.fit(&info, center);
+            }
+        }
+        let [left, top, right, bottom] = placement.bounds;
         let state = WINDOWPLACEMENT {
             length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
-            showCmd: if self.maximized {
+            showCmd: if placement.maximized {
                 SW_SHOWMAXIMIZED
             } else {
                 SW_SHOWNORMAL
@@ -245,6 +312,78 @@ impl Placement {
         unsafe {
             SetWindowPlacement(hwnd, &state);
         }
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    fn monitor(left: i32, top: i32) -> MONITORINFO {
+        MONITORINFO {
+            rcMonitor: RECT {
+                left,
+                top,
+                right: left + 1920,
+                bottom: top + 1080,
+            },
+            rcWork: RECT {
+                left,
+                top,
+                right: left + 1920,
+                bottom: top + 1030,
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fresh_window_centers_after_layout_at_125_percent() {
+        let mut p = Placement {
+            bounds: [100, 163, 1625, 1163],
+            maximized: false,
+        };
+        p.fit(&monitor(0, 0), true);
+        assert_eq!(p.bounds, [197, 15, 1722, 1015]);
+    }
+
+    #[test]
+    fn restore_moves_only_overflowing_axis_and_keeps_maximized() {
+        let mut p = Placement {
+            bounds: [100, 163, 1625, 1163],
+            maximized: true,
+        };
+        p.fit(&monitor(0, 0), false);
+        assert_eq!(p.bounds, [100, 30, 1625, 1030]);
+        assert!(p.maximized);
+    }
+
+    #[test]
+    fn negative_workspace_placement_does_not_drift_with_left_taskbar() {
+        let mut m = monitor(-1920, -200);
+        m.rcWork.left += 60;
+        let bounds = [-1910, -180, -400, 800];
+        let mut p = Placement {
+            bounds,
+            maximized: false,
+        };
+        p.fit(&m, false);
+        assert_eq!(p.bounds, bounds);
+        p.bounds = [-2500, -500, 100, 900];
+        p.fit(&m, false);
+        assert_eq!(p.bounds, [-1920, -200, -60, 830]);
+    }
+
+    #[test]
+    fn disconnected_display_keeps_size_on_nearest_monitor() {
+        let mut p = Placement {
+            bounds: [2200, 50, 3600, 950],
+            maximized: false,
+        };
+        p.fit(&monitor(0, 0), false);
+        assert_eq!(p.bounds, [520, 50, 1920, 950]);
+        p.bounds = [0, 50, 0, 950];
+        assert!(!p.valid());
     }
 }
 
@@ -312,7 +451,7 @@ pub fn run(app: &DraftWindow, event: OwnedHandle) -> Result<(), slint::PlatformE
         }
     });
     let path = settings::path().map(|p| p.with_file_name("window.json"));
-    let mut load_path = path.clone();
+    let mut load_path = Some(path.clone());
     let tray = tray(app);
     let weak = app.as_weak();
     app.window().on_winit_window_event(move |window, event| {
@@ -322,12 +461,12 @@ pub fn run(app: &DraftWindow, event: OwnedHandle) -> Result<(), slint::PlatformE
                 if let Some(path) = load_path.take() {
                     let weak = weak.clone();
                     thread::spawn(move || {
-                        let Ok(bytes) = fs::read(path) else { return };
-                        let Ok(saved) = serde_json::from_slice::<Placement>(&bytes) else {
-                            return;
-                        };
+                        let saved = path
+                            .and_then(|path| fs::read(path).ok())
+                            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
                         let _ = weak.upgrade_in_event_loop(move |app| {
-                            app.window().with_winit_window(|native| saved.apply(native));
+                            app.window()
+                                .with_winit_window(|native| Placement::apply(native, saved));
                         });
                     });
                 }
@@ -358,12 +497,16 @@ pub fn run(app: &DraftWindow, event: OwnedHandle) -> Result<(), slint::PlatformE
     let saved = app.window().with_winit_window(Placement::capture).flatten();
     app.hide()?;
     if let (Some(path), Some(saved)) = (path, saved) {
-        if let Ok(bytes) = serde_json::to_vec(&saved) {
-            if let Some(dir) = path.parent() {
-                let _ = fs::create_dir_all(dir);
+        // The event loop has stopped; finish the write before process exit.
+        let _ = thread::spawn(move || {
+            if let Ok(bytes) = serde_json::to_vec(&saved) {
+                if let Some(dir) = path.parent() {
+                    let _ = fs::create_dir_all(dir);
+                }
+                let _ = fs::write(path, bytes);
             }
-            let _ = fs::write(path, bytes);
-        }
+        })
+        .join();
     }
     Ok(())
 }

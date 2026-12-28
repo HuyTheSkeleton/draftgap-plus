@@ -1,4 +1,18 @@
-# Native review checkpoint — 2026-12-28 · dde81aa
+# Native review checkpoint — 2026-12-28
+
+## Post-game draft follow-up
+
+The user reported normal ranked play and window return, but an empty pre-game manual board. The optional recorder stopped after lobby, so this is user-reported rather than logged. The updated app promotes the latest locked lineup into the editable board after an observed game ends; dodges retain the previous board. Automated transitions, full-roster post-game winrate and editing passed. Debug 73 passed / 9 ignored, release 82 passed including isolated screen; `f-run-15` matches all 150 previous captures. Build and formatting passed. Live confirmation of the new behavior remains pending.
+
+## Follow-up on ff7fc24 + working changes
+
+- Owner waived the 145 unavailable Tauri comparisons in favor of functional review. This does not assert pixel parity or authorize cutover.
+- Live: observed connection, custom champion select, Rumble and Gragas in ally positions 2/3 with 134 suggestions, then lobby and manual view. User confirmed the Senna lock and restoration. Automated coverage includes local hover exclusion, bans, actor selection, swaps, reconnects, manual restoration and minimize ownership. Remaining real-match checks include enemy picks, bans, hover/preview, swaps/reconnects when available, and game lifecycle. The opt-in aggregate recorder is documented in `native/README.md`.
+- Fixed role probabilities showing `100...`. The 980×635 live fixture now shows `100%` on both sides. Across the six sizes only the four live-related states differ from `f-run-13` (24 changed, 126 identical).
+- Fixed initial and restored placement. Windows smoke test at 1920×1080 / 125%: fresh outer bounds (188,22,1731,1057); previous overflowing placement (128,128,1671,1163) restored as (128,45,1671,1080); valid bounds retained and maximized state restored. Other physical DPI settings and monitor changes not tested.
+- Locked offline debug 71 passed / 9 ignored. Release 79 together plus isolated screen = 80 passed, including both frozen scoring tests. Build, rustfmt and diff checks passed. Evidence: `native/target/visual/f-run-14`, `f-screen-14`, `f-audit-14`. No cutover; awaiting normal-game review and owner decision.
+
+## Historical baseline · dde81aa
 
 **Ready for personal evaluation, not accepted for cutover.** No application changes. F4 skipped at the user's request. Tauri remains the reference. Run `native/target/phase2/release/draftgap-native.exe`; maximize if Pick 5 is cut off.
 
@@ -8,13 +22,13 @@ Read `native/tests/README.md`, frozen inputs, Milestone A `tauri/states.js` and 
 
 Paths below relative to `native/target/visual/`; all pairs 1220×790. Both UIs preserve the sidebars and center layout. Native adds Reset, changes typography and selection treatment, and displays its own version. Tauri's translation icon has no direct native counterpart in these images.
 
-| Tauri | Native | Findings |
-|---|---|---|
-| `milestone-a/tauri/01-empty.png` | `f-run-12/1220x790/empty.png` | 50/50, first ally selected, Sion S 54.47, visible order agrees. Native adds count and Tier heading; Winrate fits instead of clipping behind scrollbars. |
-| `milestone-a/tauri/02-mid.png` | `f-run-12/1220x790/matchup.png` | Ahri/Zed third positions locked, mid unavailable, 51.17/48.83. First eight recommendations, tiers and readable metrics agree; native adds damage labels and preview controls. Tauri cuts off exact rightmost values. |
-| `milestone-a/tauri/03-full.png` | `f-run-12/1220x790/full.png` | Same ten locks and roles, 45.89/54.11. Native uses portrait fallbacks, zero count and analysis prompt instead of No Results. Ally text remains visible. |
+| Tauri                                    | Native                                         | Findings                                                                                                                                                                                                                                                         |
+| ---------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `milestone-a/tauri/01-empty.png`         | `f-run-12/1220x790/empty.png`                  | 50/50, first ally selected, Sion S 54.47, visible order agrees. Native adds count and Tier heading; Winrate fits instead of clipping behind scrollbars.                                                                                                          |
+| `milestone-a/tauri/02-mid.png`           | `f-run-12/1220x790/matchup.png`                | Ahri/Zed third positions locked, mid unavailable, 51.17/48.83. First eight recommendations, tiers and readable metrics agree; native adds damage labels and preview controls. Tauri cuts off exact rightmost values.                                             |
+| `milestone-a/tauri/03-full.png`          | `f-run-12/1220x790/full.png`                   | Same ten locks and roles, 45.89/54.11. Native uses portrait fallbacks, zero count and analysis prompt instead of No Results. Ally text remains visible.                                                                                                          |
 | `milestone-a/tauri/04-full-analysis.png` | `f-run-12/1220x790/analysis-overview-full.png` | Verdict, 82% physical and all eight summary values agree. Native uses category tabs, compact summaries and an extra difficulty card. Top 47.35% and bot 47.4% appear as −2.65 and −2.63 pp vs neutral; consistent at displayed precision, not identical wording. |
-| `milestone-a/tauri/05-mid-analysis.png` | `f-run-12/1220x790/analysis-overview.png` | Same 88% physical, 72% magic and eight summary values. Native stacks the overviews, exposing totals and deltas clipped in Tauri. |
+| `milestone-a/tauri/05-mid-analysis.png`  | `f-run-12/1220x790/analysis-overview.png`      | Same 88% physical, 72% magic and eight summary values. Native stacks the overviews, exposing totals and deltas clipped in Tauri.                                                                                                                                 |
 
 Inventory: 25 each at 980×635, 1220×790, 1280×720, 1366×768, 1920×1080 and 2560×1440. In addition to the five native names above: `ahri`, `analysis`, `analysis-insights`, `analysis-lanes`, `analysis-opponent-duos`, `analysis-preview`, `analysis-scaling`, `champion-dialog`, `filters`, `hover`, `hover-pairs`, `league-favorites-imported`, `league-favorites-offer`, `live`, `options`, `search`, `selection`, `settings`, `unavailable`, `winrate-dialog`. No grossly missing panels seen in contact sheets. Need those 20 reference states at 1220×790 plus all 25 at each other size, matching draft, filters, settings, art and preview/hover context where supported. Mark native-only features explicitly rather than substituting older native images. Contact sheets: `f-audit-13/<size>.png`.
 

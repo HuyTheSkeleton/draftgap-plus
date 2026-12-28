@@ -6,6 +6,7 @@ mod data;
 #[cfg(windows)]
 mod desktop;
 mod header;
+mod recorder;
 mod settings;
 mod ui;
 use data::Data;
@@ -133,6 +134,13 @@ impl PickOrder {
     }
 }
 
+// Only retain the editable board, never the League session or player identities.
+struct LastSelect {
+    ended: std::time::Instant,
+    locks: [Team; 2],
+    order: [PickOrder; 2],
+}
+
 #[derive(Default)]
 struct Board {
     scores: Option<CachedScores>,
@@ -144,6 +152,7 @@ struct Board {
     manual_hints: [[Option<usize>; 5]; 2],
     order: [PickOrder; 2],
     live_order: [PickOrder; 2],
+    last_select: Option<LastSelect>,
     unlocked: HashSet<String>,
     overrides: [Team; 2],
     event: Option<Event>,
@@ -166,7 +175,7 @@ fn role_labels(slot: usize, probabilities: Option<&[(usize, f64)]>) -> Vec<ui::R
         .filter(|(_, p)| *p > 0.05)
         .map(|&(role, p)| ui::RoleProb {
             slot: role as i32,
-            label: format!("{:.1}", p * 100.0).into(),
+            label: format!("{:.1}", p * 100.0).trim_end_matches(".0").into(),
         })
         .collect();
     if labels.is_empty() {
@@ -1544,6 +1553,64 @@ impl Board {
         }
     }
 
+    fn track_match(&mut self, w: &DraftWindow, next: &Event) {
+        if self.prefs.disable_league_client_integration {
+            self.last_select = None;
+            return;
+        }
+        if matches!(self.event, Some(Event::InGame)) && !matches!(next, Event::InGame) {
+            if let Some(game) = self.last_select.take() {
+                self.manual = game.locks;
+                self.order = game.order;
+                self.manual_hints = Default::default();
+                self.unlocked.clear();
+                clear_filters(w);
+                let enemy = self.manual[0].iter().all(Option::is_some)
+                    && self.manual[1].iter().any(Option::is_none);
+                w.set_manual_opponent(enemy);
+                w.set_opponent(enemy);
+                w.set_manual_position(-1);
+                w.set_card_menu(false);
+                w.invoke_close_reports();
+            }
+        }
+        if matches!(next, Event::Draft { .. }) {
+            self.last_select = None;
+        } else if let Some(Event::Draft {
+            allies, enemies, ..
+        }) = &self.event
+        {
+            // Preserve predicted/overridden roles and session order, but not scored hovers.
+            let mut locks = self.teams.clone();
+            for (team, confirmed) in locks.iter_mut().zip([allies, enemies]) {
+                for pick in team {
+                    if !confirmed.contains(pick) {
+                        *pick = None;
+                    }
+                }
+            }
+            self.last_select = locks
+                .iter()
+                .flatten()
+                .any(Option::is_some)
+                .then(|| LastSelect {
+                    ended: std::time::Instant::now(),
+                    locks,
+                    order: self.live_order.each_ref().map(|order| PickOrder(order.0)),
+                });
+        }
+        // The session can disappear shortly before Windows sees the game process.
+        // Don't promote an old dodge if an unrelated match starts much later.
+        if !matches!(self.event, Some(Event::InGame))
+            && self
+                .last_select
+                .as_ref()
+                .is_some_and(|s| s.ended.elapsed() > std::time::Duration::from_secs(30))
+        {
+            self.last_select = None;
+        }
+    }
+
     fn receive(&mut self, w: &DraftWindow, msg: Message) {
         match msg {
             Message::Pickable(ids) => {
@@ -1559,6 +1626,7 @@ impl Board {
                 if !matches!(event, Event::Draft { .. }) {
                     self.pickable = None;
                 }
+                self.track_match(w, &event);
                 #[cfg(windows)]
                 desktop::sync_game(w, self.event.as_ref(), &event);
                 let entering_or_leaving = w.get_live() != matches!(event, Event::Draft { .. });
@@ -1786,6 +1854,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if disabled && !was_disabled {
             board.event = Some(Event::Offline);
+            board.last_select = None;
             board.pickable = None;
             board.overrides = Default::default();
             clear_filters(&w);
@@ -1821,12 +1890,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let state = board.clone();
     let weak = window.as_weak();
+    let (recorder, recording) = recorder::start().unzip();
     window.on_received(move || {
         let w = weak.unwrap();
         let mut received_grid = false;
         for msg in rx.try_iter() {
             received_grid |= matches!(msg, Message::GridFavorites(_));
-            state.borrow_mut().receive(&w, msg);
+            let mut board = state.borrow_mut();
+            let transition = match (&recorder, &msg) {
+                (Some(_), Message::League(next))
+                    if !board.prefs.disable_league_client_integration =>
+                {
+                    Some(recorder::Transition::new(board.event.as_ref(), next))
+                }
+                _ => None,
+            };
+            board.receive(&w, msg);
+            if let (Some(recorder), Some(transition)) = (&recorder, transition) {
+                recorder.record(transition, &w, &board);
+            }
         }
         // Persist the offer, not just acceptance, after processing any queued dodge.
         if received_grid
@@ -1925,6 +2007,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let result = desktop::run(&window, activation);
     #[cfg(not(windows))]
     let result = window.run();
+    window.on_received(|| {});
+    if let Some(recording) = recording {
+        let _ = recording.join();
+    }
     // Release the callback's sender before waiting for the final save.
     window.on_save_settings(|| {});
     if let Some(writer) = writer {
@@ -2635,6 +2721,8 @@ mod tests {
         assert_eq!(labels.len(), 2);
         assert_eq!(labels[0].label, "89.8");
         assert_eq!(labels[1].label, "5.1");
+        assert_eq!(role_labels(2, Some(&[(2, 1.0)]))[0].label, "100");
+        assert_eq!(role_labels(2, Some(&[(2, 0.9999)]))[0].label, "100");
         let unknown = role_labels(2, Some(&[]));
         assert_eq!(unknown[0].slot, 2);
         assert_eq!(unknown[0].label, "—");
@@ -2922,6 +3010,73 @@ mod tests {
             assert!(w.get_live());
             assert_eq!(board.teams[0][2].as_deref(), Some("111"));
         }
+    }
+
+    #[test]
+    fn match_end_keeps_final_locks_in_display_order_without_hovers() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        let mut board = Board::default();
+        board.assign(&w, "103", 2);
+        let manual = board.manual.clone();
+        w.set_analyze_hovers(true);
+        let mut draft = shuffled_event();
+        if let Event::Draft { allies, hovers, .. } = &mut draft {
+            allies[2] = Some("235".into());
+            hovers[0][4] = Some("412".into());
+        }
+        board.receive(&w, Message::League(draft));
+        board.move_slot(&w, 0, 2, 3);
+        assert_eq!(board.teams[0][4].as_deref(), Some("412"));
+        let order = board.live_order.each_ref().map(|o| o.0);
+        board.receive(&w, Message::League(Event::Lobby));
+        assert_eq!(board.manual, manual);
+        board.receive(&w, Message::League(Event::InGame));
+        assert_eq!(board.manual, manual);
+        board.receive(&w, Message::League(Event::Offline));
+        board.receive(&w, Message::League(Event::Lobby));
+        assert_eq!(board.order.each_ref().map(|o| o.0), order);
+        assert_eq!(board.manual[0][3].as_deref(), Some("235"));
+        assert_eq!(board.manual[0].iter().flatten().count(), 1);
+        assert_eq!(board.manual[1].iter().flatten().count(), 2);
+        assert_eq!(board.displayed, board.manual);
+        assert_eq!(w.get_manual_position(), 1);
+        board.remove(&w, false, 3);
+        board.receive(&w, Message::League(Event::Lobby));
+        assert_eq!(board.manual[0], Team::default());
+        board.reset(&w, None);
+        assert_eq!(board.manual, [Team::default(), Team::default()]);
+    }
+
+    #[test]
+    fn full_game_survives_a_later_dodge_and_stale_select_is_not_replayed() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        let mut board = Board::default();
+        let mut draft = shuffled_event();
+        if let Event::Draft {
+            allies, enemies, ..
+        } = &mut draft
+        {
+            *allies = ["86", "64", "103", "22", "412"].map(|s| Some(s.into()));
+            *enemies = ["122", "254", "238", "222", "89"].map(|s| Some(s.into()));
+        }
+        board.receive(&w, Message::League(draft));
+        let final_teams = board.teams.clone();
+        board.receive(&w, Message::League(Event::InGame));
+        board.last_select.as_mut().unwrap().ended -= std::time::Duration::from_secs(1800);
+        board.receive(&w, Message::League(Event::Lobby));
+        assert_eq!(board.teams, final_teams);
+        assert_eq!(w.get_manual_position(), -1);
+        board.receive(&w, Message::League(shuffled_event()));
+        board.receive(&w, Message::League(Event::Lobby));
+        assert_eq!(board.teams, final_teams);
+        board.last_select.as_mut().unwrap().ended -= std::time::Duration::from_secs(60);
+        board.receive(&w, Message::League(Event::InGame));
+        board.receive(&w, Message::League(Event::Lobby));
+        assert_eq!(board.teams, final_teams);
     }
 
     fn fixture_data() -> Data {
@@ -3575,6 +3730,30 @@ mod tests {
         board.import_favorites(&w);
         board.render(&w);
         capture("league-favorites-imported");
+
+        let mut finished = select_event(None);
+        if let Event::Draft {
+            allies, enemies, ..
+        } = &mut finished
+        {
+            *allies = board.manual[1].clone();
+            *enemies = board.manual[0].clone();
+        }
+        board.receive(&w, Message::League(finished));
+        let final_teams = board.teams.clone();
+        let final_rate = w.get_ally_winrate();
+        assert_ne!(board.manual, final_teams);
+        board.receive(&w, Message::League(Event::InGame));
+        board.receive(&w, Message::League(Event::Lobby));
+        assert_eq!(board.manual, final_teams);
+        assert!(w.get_draft_full());
+        assert_eq!(w.get_ally_winrate(), final_rate);
+        assert_eq!(w.get_rows().row_count(), 0);
+        board.remove(&w, false, 2);
+        assert!(w
+            .get_rows()
+            .iter()
+            .any(|row| row.key == "238" && row.slot == 2));
     }
 
     #[test]

@@ -181,10 +181,13 @@ slint::slint! {
         in property <bool> locked;
         callback press();
         horizontal-stretch: 1; height: root.locked ? 40px : 34px;
-        if !root.locked : VerticalLayout {
-            alignment: center; spacing: 0px;
-            RoleIcon { slot: root.slot; width: 18px; height: 18px; opacity: root.active ? 1 : 0.5; }
-            Label { text: root.label; font-size: 9px; horizontal-alignment: center; color: root.active ? Theme.text : Theme.muted; }
+        if !root.locked : RoleIcon {
+            slot: root.slot; width: 18px; height: 18px; y: 1px; x: (parent.width - self.width) / 2;
+            opacity: root.active ? 1 : 0.5;
+        }
+        if !root.locked : Label {
+            y: 19px; height: 14px; width: parent.width; horizontal-alignment: center;
+            text: root.label; font-size: 10px; color: root.active ? Theme.text : Theme.muted;
         }
         if root.locked : Rectangle {
             background: #141414aa; border-radius: 5px;
@@ -568,7 +571,7 @@ slint::slint! {
                 spacing: 1px;
                 for role in root.pick.roles : RoleProbCell {
                     slot: role.slot; active: role.slot == root.pick.slot;
-                                        label: role.label + (root.pick.roles.length <= 3 && role.label != "—" ? "%" : "");
+                    label: role.label + (root.pick.roles.length <= 3 && role.label != "—" ? "%" : "");
                     locked: root.locked;
                     press => { root.lock_role(role.slot); }
                 }

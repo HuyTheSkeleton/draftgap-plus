@@ -24,6 +24,25 @@ The primary desktop app is the Rust/Slint build in `native/`. It is a standalone
 
 The Tauri `v4.6.0` app (source at commit `bb7426c8`, preserved under `apps/frontend/` and `packages/core/`) remains as the read-only behavioral reference and fallback until native parity acceptance. The frozen scoring parity fixtures in `native/tests/reference.json` come from that pinned checkout. `native/tests/reference.cjs` is only a pinned-checkout regeneration script, not a runtime or build dependency.
 
+## Performance
+
+**Idle Private Bytes** measured 42.23 MB for Rust/Slint `1.0.0-dev.1` versus 736.46 MB for legacy Tauri `v4.6.0` on this PC.[^performance]
+
+**CPU:** 12th Gen Intel(R) Core(TM) i5-12450H | **RAM:** 15.7 GiB | **OS:** Microsoft Windows 11 Home Single Language 10.0.26300
+
+| Metric                                 | Tauri v4.6.0 | Slint native |
+| :------------------------------------- | -----------: | -----------: |
+| **Idle private bytes (MB)**            |   **736.46** |    **42.23** |
+| Idle working set (MB)                  |       977.75 |        64.54 |
+| Warm start (ms)                        |           49 |           39 |
+| Cold start (ms)                        |  Not sampled |  Not sampled |
+| MSI (MB)                               |         3.86 |         9.02 |
+| Installed folder / binary payload (MB) |         8.52 |        26.45 |
+| 120 search model refreshes             |          N/A |    10.6595ms |
+| Average per refresh                    |          N/A |     88.829µs |
+
+[^performance]: Startup and idle figures are medians of 3 warm runs. Warm start measures launch to a visible, responding main window, not data readiness. Cold starts require first launches after separate restarts. Idle memory was measured 10 s after window readiness. Tauri includes owned WebView2 descendants; Slint includes all descendants. Summed working sets may double-count shared pages. Search reports the median of 7 headless release batches. MB = 1,000,000 bytes. Native payload includes the EXE and font license, excluding Cargo artifacts.
+
 ## ✅ Prerequisites
 
 - Windows 10/11 x64.

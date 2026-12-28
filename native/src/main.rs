@@ -483,6 +483,29 @@ impl Board {
     fn scaling_curves(&self, w: &DraftWindow, data: &Data, ally: &Team, opponent: &Team) {
         let ours = self.prefs.scoring.scaling_buckets(&data.history, ally);
         let theirs = self.prefs.scoring.scaling_buckets(&data.history, opponent);
+        let strongest = |buckets: &[draft::ScalingBucket; 5]| {
+            let mut samples = buckets
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| Some((i, b.total?)))
+                .collect::<Vec<_>>();
+            samples.sort_by(|a, b| b.1.total_cmp(&a.1));
+            match samples.as_slice() {
+                [(_, first), (_, second), ..] if first == second => "tied peak",
+                [(i, _), _, ..] => {
+                    ["0–20 min", "20–25 min", "25–30 min", "30–35 min", "35+ min"][*i]
+                }
+                _ => "insufficient data",
+            }
+        };
+        w.set_scale_takeaway(
+            format!(
+                "Strongest sampled windows: Ally {} · Opponent {}",
+                strongest(&ours),
+                strongest(&theirs)
+            )
+            .into(),
+        );
         let peak = ours
             .iter()
             .chain(&theirs)
@@ -596,6 +619,7 @@ impl Board {
             }
         }
         let scoring = self.prefs.scoring;
+        let mut pairs = Vec::new();
         let mut insights: Vec<_> = scoring
             .composition_insights(&data.current, &data.history, team, enemy)
             .into_iter()
@@ -650,26 +674,29 @@ impl Board {
                                 if let Some(direction) =
                                     draft::pair_direction(row.rate, if side == 0 { 1 } else { -1 })
                                 {
-                                    insights.push(ui::Insight {
-                                        title: title.into(),
-                                        direction,
-                                        first: self.pick(team[a].as_deref(), a),
-                                        second: self.pick(
-                                            (if duo { team } else { enemy })[b].as_deref(),
-                                            b,
-                                        ),
-                                        first_enemy: side == 1,
-                                        second_enemy: !duo || side == 1,
-                                        has_pair: true,
-                                        relation: if duo { "+" } else { "vs" }.into(),
-                                        headline: format!(
-                                            "{} ({})",
-                                            percent(row.rate),
-                                            delta(row.rate)
-                                        )
-                                        .into(),
-                                        ..Default::default()
-                                    });
+                                    pairs.push((
+                                        (row.rate - 0.5).abs(),
+                                        ui::Insight {
+                                            title: title.into(),
+                                            direction,
+                                            first: self.pick(team[a].as_deref(), a),
+                                            second: self.pick(
+                                                (if duo { team } else { enemy })[b].as_deref(),
+                                                b,
+                                            ),
+                                            first_enemy: side == 1,
+                                            second_enemy: !duo || side == 1,
+                                            has_pair: true,
+                                            relation: if duo { "+" } else { "vs" }.into(),
+                                            headline: format!(
+                                                "{} ({})",
+                                                percent(row.rate),
+                                                delta(row.rate)
+                                            )
+                                            .into(),
+                                            ..Default::default()
+                                        },
+                                    ));
                                 }
                             }
                         }
@@ -1027,6 +1054,8 @@ impl Board {
         w.set_dodge_state(state);
         w.set_dodge_title(title.into());
         w.set_dodge_message(reason.into());
+        pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+        insights.splice(..0, pairs.into_iter().map(|(_, item)| item));
         insights.sort_by_key(|item| -item.direction);
         let (good, bad) = insights.into_iter().partition(|item| item.direction >= 0);
         w.set_insights_good(model(good));
@@ -1034,10 +1063,6 @@ impl Board {
         self.scaling_curves(w, data, team, enemy);
     }
     fn analysis(&self, w: &DraftWindow, data: &Data, team: &Team, enemy: &Team, bans: &[String]) {
-        if w.get_category() == -1 {
-            self.analysis_overview(w, data, &self.teams[0], &self.teams[1]);
-            return;
-        }
         let focus_key = w.get_focus_key();
         let focus = team
             .iter()
@@ -1072,101 +1097,43 @@ impl Board {
             w.set_preview_key(SharedString::new());
         }
         let guide_role = focus.or_else(|| (!w.get_preview_key().is_empty()).then_some(slot));
-        if w.get_category() == 5 && guide_role.is_none() {
-            w.set_category(0);
-        }
-        if w.get_category() == 4 {
-            let (ally, opponent) = if w.get_opponent() {
-                (enemy, &trial)
-            } else {
-                (&trial, enemy)
-            };
-            self.scaling_curves(w, data, ally, opponent);
-        }
-        if matches!(w.get_category(), 3 | 5) {
-            let guide = w.get_category() == 5;
-            let items = if let Some(role) = guide_role.filter(|_| guide) {
-                self.prefs.scoring.pick_guide(
-                    &data.current,
-                    &data.history,
-                    &trial,
-                    enemy,
-                    role,
-                    bans,
-                )
-            } else {
-                self.prefs
+        let individual = match (w.get_category(), guide_role) {
+            (4, _) => {
+                let (ally, opponent) = if w.get_opponent() {
+                    (enemy, &trial)
+                } else {
+                    (&trial, enemy)
+                };
+                self.scaling_curves(w, data, ally, opponent);
+                focus
+            }
+            (5, Some(role)) => {
+                let items = self
+                    .prefs
                     .scoring
-                    .insights(&data.current, &data.history, &trial, enemy)
-            };
-            let items = items
-                .into_iter()
-                .map(|item| {
-                    let title = if !guide && w.get_opponent() {
-                        if let Some(label) = item.title.strip_prefix("Ally ") {
-                            format!("Opponent {label}")
-                        } else if let Some(label) = item.title.strip_prefix("Enemy ") {
-                            format!("Ally {label}")
-                        } else {
-                            item.title
-                        }
-                    } else {
-                        item.title
-                    };
-                    ui::Insight {
-                        title: title.into(),
+                    .pick_guide(&data.current, &data.history, &trial, enemy, role, bans)
+                    .into_iter()
+                    .map(|item| ui::Insight {
+                        title: item.title.into(),
                         message: item.message.into(),
                         direction: item.direction,
                         ..Default::default()
-                    }
-                })
-                .collect();
-            w.set_insights(model(items));
-        }
-        let mut rows = vec![];
+                    })
+                    .collect();
+                w.set_insights(model(items));
+                Some(role)
+            }
+            _ => {
+                w.set_category(-1);
+                self.analysis_overview(w, data, &self.teams[0], &self.teams[1]);
+                return;
+            }
+        };
         let summary =
             self.prefs
                 .scoring
-                .analyze(&data.current, &data.history, &trial, enemy, |row| {
-                    use draft::Factor::*;
-                    let factor = match (focus, row.factor) {
-                        (Some(slot), Duo(a, b)) if b == slot => Duo(b, a),
-                        (Some(slot), Champion(a) | Duo(a, _) | Matchup(a, _)) if slot != a => {
-                            return
-                        }
-                        (_, factor) => factor,
-                    };
-                    let (a, b, relation) = match (w.get_category(), factor) {
-                        (0, Matchup(a, b)) if !w.get_head_to_head() || a == b => {
-                            (a, self.pick(enemy[b].as_deref(), b), "vs")
-                        }
-                        (1, Duo(a, b)) => (a, self.pick(trial[b].as_deref(), b), "+"),
-                        (2, Champion(a)) => (a, Pick::default(), ""),
-                        _ => return,
-                    };
-                    let mut impact = metric("", row.rate, false);
-                    if row.games == 0.0 && !relation.is_empty() {
-                        impact.value = "—".into();
-                        impact.rate = "—".into();
-                        impact.direction = 0;
-                    }
-                    let first = self.pick(trial[a].as_deref(), a);
-                    let label = format!("{} {relation} {}", first.name, b.name);
-                    rows.push((
-                        row.rate,
-                        Detail {
-                            reading: reading(&row, label.trim(), false, self.prefs.scoring),
-                            first,
-                            second: b,
-                            relation: relation.into(),
-                            games: format!("{:.0}", row.games).into(),
-                            impact,
-                        },
-                    ));
-                });
+                .analyze(&data.current, &data.history, &trial, enemy, |_| {});
         let team_rate = summary.overall;
-        let guide = w.get_category() == 5;
-        let individual = if guide { guide_role } else { focus };
         let summary = individual
             .and_then(|slot| {
                 self.prefs.scoring.champion_summary(
@@ -1178,12 +1145,7 @@ impl Board {
                 )
             })
             .unwrap_or(summary);
-        if w.get_category() == 0 {
-            rows.sort_by_key(|(_, row)| (row.first.slot, row.second.slot));
-        } else {
-            rows.sort_by(|a, b| b.0.total_cmp(&a.0));
-        }
-        w.set_details(model(rows.into_iter().map(|(_, row)| row).collect()));
+
         let strength = if individual.is_some() {
             "Base strength"
         } else {
@@ -1201,7 +1163,7 @@ impl Board {
             },
             metric("Matchups", summary.matchups, false),
             metric("Duos", summary.duos, false),
-            if guide {
+            if w.get_category() == 5 {
                 metric("Team winrate", team_rate, true)
             } else if focus.is_some() {
                 metric("Combined", summary.overall, false)
@@ -2150,7 +2112,7 @@ impl Board {
 }
 fn clear_filters(w: &DraftWindow) {
     w.set_pool_only(false);
-    w.set_category(0);
+    w.set_category(-1);
     w.set_focus_key(SharedString::new());
     w.set_analysis(false);
     w.set_preview_key(SharedString::new());
@@ -2804,17 +2766,9 @@ mod tests {
         w.show().unwrap();
         screen.set_size(PhysicalSize::new(980, 635));
         let click = |x, y| click_at(&w, &screen, x, y);
-        click(773., 302.);
-        assert!(!w.get_head_to_head());
-        click(692., 302.);
-        assert!(w.get_head_to_head());
-        click(250., 200.);
-        assert_eq!(w.get_category(), 2);
-        click(565., 200.);
-        assert_eq!(w.get_category(), 1);
-        click(405., 200.);
-        assert_eq!(w.get_category(), 0);
-        click(646., 265.);
+        assert_eq!(w.get_category(), -1);
+        assert!(!w.get_expanded_insights() && !w.get_expanded_duos());
+        click(315., 136.);
         assert_eq!(w.get_category(), 4);
         w.set_preview_key("103".into());
         click(658., 136.);
@@ -4328,13 +4282,15 @@ mod tests {
             w.window()
                 .dispatch_event(platform::WindowEvent::KeyReleased { text });
         };
-        click_at(&w, &screen, 315., 365.);
+        assert!(!w.get_scale_champions());
+        assert!(w.get_scale_takeaway().contains("min"));
+        click_at(&w, &screen, 315., 435.);
         assert_eq!(w.get_scale_bucket(), 0);
         press(platform::Key::RightArrow);
         assert_eq!(w.get_scale_bucket(), 1);
         w.window()
             .dispatch_event(platform::WindowEvent::PointerMoved {
-                position: slint::LogicalPosition::new(735., 365.),
+                position: slint::LogicalPosition::new(735., 435.),
             });
         platform::update_timers_and_animations();
         assert_eq!(w.get_scale_bucket(), 1, "hover only previews");
@@ -4348,6 +4304,10 @@ mod tests {
         assert_eq!(w.get_scale_bucket(), 4);
         press(platform::Key::LeftArrow);
         assert_eq!(w.get_scale_bucket(), 3);
+        click_at(&w, &screen, 712., 312.);
+        assert!(w.get_scale_champions());
+        press(platform::Key::Return);
+        assert!(!w.get_scale_champions());
         w.window()
             .dispatch_event(platform::WindowEvent::PointerExited);
 
@@ -4380,9 +4340,9 @@ mod tests {
         {
             let mut b = board.borrow_mut();
             w.set_opponent(true);
-            w.set_category(1);
+            w.set_category(4);
             b.render(&w);
-            assert_eq!(w.get_details().row_count(), 10);
+            assert_eq!(w.get_enemy_curve().row_count(), 5);
             w.set_category(-1);
             b.render(&w);
         }
@@ -4508,7 +4468,9 @@ mod tests {
             // Jump via the metric cards after each resize: tables switch between stacked and paired.
             let jump = match name {
                 "analysis-contributions-sorted" => Some((0.75, 250.)),
-                "analysis-matchups-sorted" => Some((5. / 12., 330.)),
+                "analysis-champions" => Some((0.25, 250.)),
+                "analysis-opponent-duos" => Some((7. / 12., 330.)),
+                "analysis-lanes" | "analysis-matchups-sorted" => Some((5. / 12., 330.)),
                 _ => None,
             };
             for (width, height) in [
@@ -4575,7 +4537,18 @@ mod tests {
                 }
                 if jump.is_some() {
                     let y = w.get_overview_scroll_y();
-                    assert!(y < -200., "{name} {width}x{height}: scroll y = {y}");
+                    let expanded = match name {
+                        "analysis-contributions-sorted" => w.get_expanded_contributions(),
+                        "analysis-champions" => w.get_expanded_champions(),
+                        "analysis-opponent-duos" => w.get_expanded_duos(),
+                        _ => w.get_expanded_matchups(),
+                    };
+                    // Paired compact panels may fit the tallest viewport without scrolling.
+                    assert!(
+                        expanded && -y >= w.get_overview_overflow().min(200.),
+                        "{name} {width}x{height}: expanded={expanded}, scroll y={y}, overflow={}",
+                        w.get_overview_overflow()
+                    );
                     w.set_overview_scroll_y(0.);
                 }
                 let path = dir.join(format!("{name}.png"));
@@ -4636,7 +4609,7 @@ mod tests {
         assert_eq!(w.get_matchups().row_count(), 0);
         capture("analysis-empty");
         w.set_analysis(false);
-        w.set_category(0);
+        w.set_category(-1);
         w.set_filter(2);
         w.set_query("Ahri".into());
         board.render(&w);
@@ -4659,7 +4632,7 @@ mod tests {
         assert_eq!(w.get_matchups().row_count(), 0);
         capture("analysis-one-sided");
         w.set_opponent(false);
-        w.set_category(0);
+        w.set_category(-1);
         w.set_analysis(false);
         board.manual[1][2] = Some("238".into());
         board.render(&w);
@@ -4700,9 +4673,9 @@ mod tests {
         w.set_category(-1);
         board.render(&w);
         capture("analysis-overview");
-        w.set_category(0);
-        board.render(&w);
+        w.set_expanded_insights(true);
         capture("analysis");
+        w.set_expanded_insights(false);
         w.set_preview_key("22".into());
         w.set_preview_slot(3);
         w.set_category(5);
@@ -4712,7 +4685,7 @@ mod tests {
         board.render(&w);
         capture("analysis-scaling");
         w.set_preview_key(SharedString::new());
-        w.set_category(0);
+        w.set_category(-1);
         w.set_analysis(false);
         w.set_settings_open(true);
         board.render(&w);
@@ -4853,21 +4826,17 @@ mod tests {
         w.invoke_sort_overview(4, 2);
         let mut board = std::mem::take(&mut *reports.borrow_mut());
         w.set_head_to_head(true);
-        w.set_category(0);
+        w.set_category(-1);
         board.render(&w);
-        assert_eq!(w.get_details().row_count(), 5);
+        assert_eq!(w.get_matchups().row_count(), 5);
         capture("analysis-lanes");
-        w.set_head_to_head(false);
-        board.render(&w);
-        assert_eq!(w.get_details().row_count(), 25);
-        w.set_head_to_head(true);
+        capture("analysis-champions");
         w.set_opponent(true);
-        w.set_category(1);
         board.render(&w);
-        assert_eq!(w.get_details().row_count(), 10);
+        assert_eq!(w.get_ally_duos().row_count(), 10);
+        assert_eq!(w.get_enemy_duos().row_count(), 10);
         capture("analysis-opponent-duos");
-        w.set_category(3);
-        board.render(&w);
+        w.set_expanded_insights(true);
         capture("analysis-insights");
         w.set_opponent(false);
         w.set_category(4);
@@ -4880,8 +4849,11 @@ mod tests {
             assert!(curve.row_data(4).unwrap().valid);
         }
         capture("analysis-scaling-full-35-plus");
+        w.set_scale_champions(true);
+        capture("analysis-scaling-champions");
+        w.set_scale_champions(false);
         w.set_scale_bucket(previous_bucket);
-        w.set_category(0);
+        w.set_category(-1);
         w.set_analysis(false);
         board.receive(&w, Message::League(live));
         let locked_art = board.art.remove("Thresh");
@@ -4947,7 +4919,7 @@ mod tests {
         );
         capture("analysis-post-game");
         w.set_analysis(false);
-        w.set_category(0);
+        w.set_category(-1);
         board.remove(&w, false, 2);
         assert!(!w.get_draft_full());
         capture("post-game-edited");
@@ -5075,10 +5047,10 @@ mod tests {
         w.set_focus_key("103".into());
         board.manual[0][0] = Some("86".into());
         board.manual[0][1] = Some("64".into());
-        w.set_category(1);
+        w.set_category(5);
         board.render(&w);
-        assert_eq!(w.get_details().row_count(), 2);
-        assert!(w.get_details().iter().all(|r| r.first.key == "103"));
+        assert_eq!(w.get_focused_pick().key, "103");
+        assert!(w.get_insights().row_count() > 0);
         board.move_role(&w, 0);
         assert_eq!(board.manual[0][0].as_deref(), Some("103"));
         assert!(board.unlocked.contains("86"));
@@ -5190,6 +5162,7 @@ mod tests {
         );
         w.set_preview_key(candidate.key.clone());
         w.set_preview_slot(candidate.slot);
+        w.set_category(-1);
         w.set_analysis(true);
         board.render(&w);
         // Analysis labels retain their unit; the draft table and sidebars omit it.
@@ -5197,15 +5170,14 @@ mod tests {
             let metric = w.get_metrics().row_data(3).unwrap();
             assert_eq!(metric.value.as_str(), format!("{draft}%"));
         };
-        assert_analysis_rate(&candidate.rate);
-        assert_eq!(w.get_details().row_count(), 1);
-        let lane = w.get_details().row_data(0).unwrap();
-        assert_eq!((lane.first.slot, lane.second.slot), (2, 2));
-        assert_eq!(w.get_focused_pick().key, candidate.key);
+        assert_eq!(w.get_matchups().row_count(), 1);
+        let lane = w.get_matchups().row_data(0).unwrap();
+        assert_eq!((lane.ally.slot, lane.opponent.slot), (2, 2));
+        assert_eq!(w.get_preview_key(), candidate.key);
         w.set_head_to_head(false);
         board.render(&w);
-        assert_analysis_rate(&candidate.rate);
-        assert_eq!(w.get_details().row_count(), 2);
+        assert_eq!(w.get_matchups().row_count(), 1);
+        assert_eq!(w.get_ally_duos().row_count(), 0);
         assert_eq!(board.teams, original);
         assert_eq!(w.get_ally_rate(), baseline);
         assert!(!w.get_ally_mix().legend.is_empty());
@@ -5270,29 +5242,29 @@ mod tests {
         );
         w.set_opponent(false);
         w.set_preview_key(candidate.key.clone());
-        w.set_category(3);
+        w.set_category(-1);
         board.render(&w);
-        assert!(w.get_insights().row_count() > 0);
+        assert!(w.get_insights_good().row_count() + w.get_insights_bad().row_count() > 0);
         screen.request_redraw();
         assert!(screen.draw_if_needed(|renderer| {
             renderer.render(&mut pixels, 1220);
         }));
         let rgb: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
         std::fs::write("target/insights.rgb", rgb).unwrap();
-        w.set_category(1);
+        w.set_category(5);
         board.render(&w);
-        assert_eq!(w.get_details().row_count(), 1);
+        assert_analysis_rate(&candidate.rate);
         let mut live = board.event.clone().unwrap();
         if let Event::Draft { bans, .. } = &mut live {
             bans.push(candidate.key.to_string());
         }
         board.receive(&w, Message::League(live));
         assert!(w.get_preview_key().is_empty());
-        assert_eq!(w.get_details().row_count(), 0);
-        assert_analysis_rate(&baseline);
+        assert_eq!(w.get_ally_duos().row_count(), 0);
+        assert_eq!(w.get_ally_rate(), baseline);
         w.set_category(5);
         board.render(&w);
-        assert_eq!(w.get_category(), 0);
+        assert_eq!(w.get_category(), -1);
         w.set_focus_key("238".into());
         w.set_opponent(true);
         w.set_category(5);
@@ -5300,11 +5272,11 @@ mod tests {
         let impact = w.get_insights().row_data(0).unwrap();
         assert!(impact.title.contains("Zed"));
         assert!(impact.message.contains(w.get_enemy_rate().as_str()));
-        w.set_category(0);
+        w.set_category(-1);
         board.render(&w);
         assert_eq!(w.get_focus_role(), 2);
-        assert_eq!(w.get_details().row_count(), 1);
-        assert_eq!(w.get_details().row_data(0).unwrap().first.name, "Zed");
+        assert_eq!(w.get_matchups().row_count(), 1);
+        assert_eq!(w.get_matchups().row_data(0).unwrap().opponent.name, "Zed");
         board.move_role(&w, 0);
         assert_eq!(board.teams[1][0].as_deref(), Some("238"));
         assert!(w.get_enemies().row_data(0).unwrap().pinned);
@@ -5315,7 +5287,12 @@ mod tests {
         board.receive(&w, Message::League(changed));
         assert_eq!(board.teams[1][0].as_deref(), Some("238"));
         assert_eq!(w.get_focus_role(), 0);
-        assert_eq!(w.get_details().row_count(), 1);
+        let opponents: Vec<_> = w
+            .get_matchups()
+            .iter()
+            .map(|row| row.opponent.key.to_string())
+            .collect();
+        assert_eq!(opponents, ["238", "86"]);
         screen.request_redraw();
         assert!(screen.draw_if_needed(|renderer| {
             renderer.render(&mut pixels, 1220);

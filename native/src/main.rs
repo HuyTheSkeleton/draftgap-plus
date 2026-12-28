@@ -1050,10 +1050,6 @@ impl Board {
         if !matches!(self.event, Some(Event::Draft { .. })) {
             self.predict_manual(0);
             self.predict_manual(1);
-            let role = w.get_filter() as usize;
-            if role < 5 && self.manual[w.get_opponent() as usize][role].is_some() {
-                w.set_filter(-1);
-            }
         }
         let disabled = self.prefs.disable_league_client_integration;
         let bans = match &self.event {
@@ -1146,6 +1142,16 @@ impl Board {
             w.set_connection("Disabled".into());
         }
         w.set_live(!disabled && matches!(self.event, Some(Event::Draft { .. })));
+        if !w.get_live() {
+            self.grid_favorites.clear();
+            w.set_offer_import(false);
+            w.set_imported_count(0);
+            w.set_import_count(0);
+        }
+        let role = w.get_filter() as usize;
+        if role < 5 && self.teams[w.get_opponent() as usize][role].is_some() {
+            w.set_filter(-1);
+        }
         w.set_connected(
             !disabled && matches!(self.event, Some(Event::Lobby | Event::Draft { .. })),
         );
@@ -1223,12 +1229,7 @@ impl Board {
             roster.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
             w.set_pool_count(pool.len() as i32);
             w.set_roster(model(roster));
-            let import_count = self
-                .grid_favorites
-                .iter()
-                .filter(|(key, role)| !self.prefs.pool[*role].contains(key))
-                .count();
-            w.set_import_count(import_count as i32);
+
             return;
         }
         if w.get_analysis() {
@@ -1359,6 +1360,38 @@ impl Board {
             .into(),
         );
     }
+    fn refresh_import_count(&self, w: &DraftWindow) {
+        let count = self
+            .grid_favorites
+            .iter()
+            .filter(|(key, role)| !self.prefs.pool[*role].contains(key))
+            .count();
+        w.set_import_count(count as i32);
+        if count == 0 {
+            w.set_offer_import(false);
+        }
+    }
+    fn offer_import(&mut self, w: &DraftWindow, now: i64) -> bool {
+        if !w.get_live() || w.get_import_count() == 0 || !self.prefs.favorites_offer_due(now) {
+            return false;
+        }
+        self.prefs.last_favorites_offer_utc = Some(now);
+        w.set_offer_import(true);
+        true
+    }
+    fn import_favorites(&mut self, w: &DraftWindow) {
+        if !w.get_live() || self.prefs.disable_league_client_integration {
+            return;
+        }
+        let mut added = 0;
+        for (key, role) in self.grid_favorites.drain(..) {
+            if self.prefs.pool[role].insert(key) {
+                added += 1;
+            }
+        }
+        w.set_imported_count(added);
+        self.refresh_import_count(w);
+    }
     fn receive(&mut self, w: &DraftWindow, msg: Message) {
         match msg {
             Message::Pickable(ids) => {
@@ -1383,9 +1416,10 @@ impl Board {
                         w.set_opponent(w.get_manual_opponent());
                     }
                 }
-                let only_hovers = matches!((&self.event,&event),
-                    (Some(Event::Draft{allies:a,enemies:b,bans:c,fixed:d,..}),Event::Draft{allies,enemies,bans,fixed,..})
-                    if a==allies && b==enemies && c==bans && d==fixed);
+                let only_hovers = matches!((&self.event, &event),
+                    (Some(Event::Draft { allies: a, enemies: b, bans: c, fixed: d, next_ally_role: next, .. }),
+                     Event::Draft { allies, enemies, bans, fixed, next_ally_role, .. })
+                    if a == allies && b == enemies && c == bans && d == fixed && next == next_ally_role);
                 if !only_hovers || w.get_analyze_hovers() {
                     w.set_card_menu(false);
                     if w.get_live() || matches!(event, Event::Draft { .. }) {
@@ -1405,8 +1439,16 @@ impl Board {
                 }
                 self.event = Some(event);
             }
-            Message::GridFavorites(favorites) => {
+            Message::GridFavorites(mut favorites) => {
+                if !w.get_live() || self.prefs.disable_league_client_integration {
+                    return;
+                }
+                favorites.retain(|(_, role)| *role < self.prefs.pool.len());
+                favorites.sort_unstable();
+                favorites.dedup();
                 self.grid_favorites = favorites;
+                self.refresh_import_count(w);
+                return;
             }
             Message::Loaded(Ok(data)) => {
                 w.set_patch(header::patch_label(&data.current.version, data.cached).into());
@@ -1599,21 +1641,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             clear_filters(&w);
             w.set_opponent(w.get_manual_opponent());
         }
+        board.refresh_import_count(&w);
         board.render(&w);
     });
     let state = board.clone();
     let weak = window.as_weak();
     window.on_import_favorites(move || {
         let w = weak.unwrap();
-        {
-            let mut board = state.borrow_mut();
-            let favorites = std::mem::take(&mut board.grid_favorites);
-            for (key, role) in favorites {
-                if let Some(pool) = board.prefs.pool.get_mut(role) {
-                    pool.insert(key);
-                }
-            }
-        }
+        state.borrow_mut().import_favorites(&w);
         w.invoke_save_settings();
     });
     let weak = window.as_weak();
@@ -1638,8 +1673,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let weak = window.as_weak();
     window.on_received(move || {
         let w = weak.unwrap();
+        let mut received_grid = false;
         for msg in rx.try_iter() {
+            received_grid |= matches!(msg, Message::GridFavorites(_));
             state.borrow_mut().receive(&w, msg);
+        }
+        // Persist the offer, not just acceptance, after processing any queued dodge.
+        if received_grid
+            && state
+                .borrow_mut()
+                .offer_import(&w, chrono::Utc::now().timestamp())
+        {
+            w.invoke_save_settings();
         }
     });
     let weak = window.as_weak();
@@ -2218,12 +2263,145 @@ mod tests {
         assert_eq!(w.get_preview_key(), "103");
         press(Key::Escape.into());
         assert!(!w.get_analysis());
+        let resets = Rc::new(Cell::new(0));
+        let count = resets.clone();
+        w.on_reset(move || count.set(count.get() + 1));
+        let reset = || {
+            w.window().dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Shift.into(),
+            });
+            ctrl("R".into());
+            w.window().dispatch_event(WindowEvent::KeyReleased {
+                text: Key::Shift.into(),
+            });
+        };
+        reset();
+        assert_eq!(resets.get(), 1);
         w.set_live(true);
+        reset();
+        assert_eq!(resets.get(), 1);
         press(Key::Return.into());
         assert_eq!(assignments.get(), 1);
         assert_eq!(w.get_preview_key(), "103");
         assert!(w.get_analysis());
         assert_eq!(w.get_category(), 5);
+    }
+
+    fn select_event(next_ally_role: Option<usize>) -> Event {
+        Event::Draft {
+            allies: Team::default(),
+            enemies: Team::default(),
+            hovers: Default::default(),
+            fixed: [[true; 5]; 2],
+            bans: vec![],
+            next_ally_role,
+        }
+    }
+
+    #[test]
+    fn weekly_offer_imports_only_confirmed_new_role_pairs() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(980, 635));
+        let mut board = Board::default();
+        board.prefs.toggle("103", 2);
+        board.receive(&w, Message::League(select_event(Some(2))));
+        let grid = || {
+            Message::GridFavorites(vec![
+                ("103".into(), 2),
+                ("103".into(), 0),
+                ("111".into(), 4),
+                ("111".into(), 4),
+                ("111".into(), 5),
+            ])
+        };
+        board.receive(&w, Message::GridFavorites(vec![("103".into(), 2)]));
+        assert!(!board.offer_import(&w, 100));
+        assert_eq!(board.prefs.last_favorites_offer_utc, None);
+        board.receive(&w, grid());
+        assert_eq!(w.get_import_count(), 2);
+        assert!(board.offer_import(&w, 100));
+        click_at(&w, &screen, 750., 610.);
+        assert!(!w.get_offer_import());
+        assert!(!board.prefs.pool[0].contains("103"));
+        assert_eq!(w.get_import_count(), 2);
+        board.receive(&w, Message::League(Event::Lobby));
+        board.receive(&w, grid());
+        assert_eq!(w.get_import_count(), 0);
+        board.receive(&w, Message::League(select_event(None)));
+        board.receive(&w, grid());
+        assert!(!board.offer_import(&w, 101));
+        assert_eq!(w.get_import_count(), 2);
+        assert!(board.offer_import(&w, 604900));
+        let board = Rc::new(RefCell::new(board));
+        let state = board.clone();
+        let weak = w.as_weak();
+        w.on_import_favorites(move || state.borrow_mut().import_favorites(&weak.unwrap()));
+        click_at(&w, &screen, 650., 610.);
+        assert_eq!(w.get_imported_count(), 2);
+        assert_eq!(w.get_import_count(), 0);
+        assert!(!w.get_offer_import());
+        let mut board = board.borrow_mut();
+        assert!(board.prefs.pool[0].contains("103") && board.prefs.pool[2].contains("103"));
+        assert!(board.prefs.pool[4].contains("111"));
+        board.prefs.disable_league_client_integration = true;
+        board.receive(&w, Message::League(select_event(None)));
+        board.receive(&w, Message::GridFavorites(vec![("238".into(), 2)]));
+        assert_eq!(w.get_imported_count(), 0);
+        assert_eq!(w.get_import_count(), 0);
+        assert!(!w.get_live());
+    }
+
+    #[test]
+    fn turns_swaps_dodges_and_reconnects_preserve_manual_positions() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        let mut board = Board::default();
+        w.set_manual_opponent(true);
+        w.set_opponent(true);
+        board.assign(&w, "103", 2);
+        let manual = board.manual.clone();
+        board.receive(&w, Message::League(select_event(None)));
+        w.set_opponent(true);
+        board.receive(&w, Message::League(select_event(Some(2))));
+        assert!(!w.get_opponent());
+        assert_eq!(w.get_filter(), 2);
+        w.set_filter(4);
+        let mut live = select_event(Some(2));
+        if let Event::Draft { hovers, .. } = &mut live {
+            hovers[0][0] = Some("86".into());
+        }
+        board.receive(&w, Message::League(live));
+        assert_eq!(w.get_filter(), 4);
+        let mut locked = select_event(None);
+        if let Event::Draft { allies, .. } = &mut locked {
+            allies[2] = Some("238".into());
+            allies[4] = Some("111".into());
+        }
+        board.receive(&w, Message::League(locked.clone()));
+        assert_eq!(w.get_filter(), -1);
+        board.move_slot(&w, 0, 2, 4);
+        assert_eq!(board.teams[0][4].as_deref(), Some("238"));
+        assert_eq!(board.teams[0][2].as_deref(), Some("111"));
+        if let Event::Draft { allies, .. } = &mut locked {
+            allies.swap(2, 4);
+        }
+        board.receive(&w, Message::League(locked.clone()));
+        assert_eq!(board.teams[0][4].as_deref(), Some("238"));
+        for exit in [Event::Offline, Event::Lobby] {
+            board.receive(&w, Message::League(exit));
+            assert_eq!(board.teams, manual);
+            assert_eq!(board.order[1].position(2), 0);
+            assert!(w.get_opponent() && w.get_manual_opponent());
+            assert_eq!(w.get_manual_position(), 1);
+            assert_eq!(board.overrides, [Team::default(), Team::default()]);
+            board.receive(&w, Message::League(locked.clone()));
+            assert!(w.get_live());
+            assert_eq!(board.teams[0][2].as_deref(), Some("111"));
+        }
     }
 
     fn fixture_data() -> Data {
@@ -2688,6 +2866,15 @@ mod tests {
         board.receive(&w, Message::Pickable(HashSet::from([playable])));
         assert!(w.get_rows().iter().any(|row| row.unavailable));
         capture("unavailable");
+        board.receive(
+            &w,
+            Message::GridFavorites(vec![("103".into(), 2), ("111".into(), 4)]),
+        );
+        assert!(board.offer_import(&w, 100));
+        capture("league-favorites-offer");
+        board.import_favorites(&w);
+        board.render(&w);
+        capture("league-favorites-imported");
     }
 
     #[test]

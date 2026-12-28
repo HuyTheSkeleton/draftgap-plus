@@ -814,6 +814,9 @@ slint::slint! {
         in property <string> save-error;
         in property <int> pool-count;
         in property <int> import-count;
+        in-out property <bool> offer-import;
+        in-out property <int> imported-count;
+        function dismiss-import() { root.offer-import = false; root.imported-count = 0; }
         callback save-settings();
         callback import-favorites();
         callback open-link(string);
@@ -1420,6 +1423,17 @@ slint::slint! {
                     }
                     if root.ready && root.notice != "" : Label { height: 26px; color: Theme.muted; font-size: 13px; text: root.notice; }
                     }
+                    if root.live && (root.offer-import || root.imported-count > 0) : Rectangle {
+                        height: 40px; background: Theme.surface; border-radius: 6px;
+                        HorizontalLayout { padding: 4px; padding-left: 12px; spacing: 8px;
+                            Label { text: "★"; color: Theme.gold; width: 22px; }
+                            Label { horizontal-stretch: 1;
+                                text: root.offer-import ? "Import " + root.import-count + (root.import-count == 1 ? " new League favorite?" : " new League favorites?")
+                                    : "Imported " + root.imported-count + (root.imported-count == 1 ? " League favorite" : " League favorites"); }
+                            if root.offer-import : SettingButton { width: 90px; active: true; caption: "Import"; press => {root.import-favorites();} }
+                            SettingButton { width: 90px; caption: root.offer-import ? "Not now" : "Dismiss"; press => {root.dismiss-import();} }
+                        }
+                    }
                 }
                 Sidebar {
                     width: root.width / 6; heading: "OPPONENT"; rate: root.enemy-rate; winrate: root.enemy-winrate; accent: Theme.opponent;
@@ -1639,7 +1653,10 @@ slint::slint! {
                             HorizontalLayout { height: 32px; spacing: 6px;
                                 Label { text: "Import favorites from League client"; horizontal-stretch: 1; }
                                 if root.import-count > 0 : SettingButton { caption: "Import " + root.import-count; press => {root.import-favorites();} }
-                                if root.import-count == 0 : Label { text: "No new favorites"; color: Theme.muted; font-size: Theme.small; }
+                                if root.import-count == 0 : Label {
+                                    text: root.disable-lcu ? "Integration disabled" : !root.live ? "Available in champ select" : root.imported-count > 0 ? "Imported " + root.imported-count : "No new favorites";
+                                    color: Theme.muted; font-size: Theme.small;
+                                }
                             }
                             Label { text: "MISC"; font-size: 22px; font-weight: 600; }
                             HorizontalLayout { height: 32px; spacing: 6px;

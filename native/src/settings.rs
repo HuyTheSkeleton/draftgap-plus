@@ -34,6 +34,7 @@ pub struct Settings {
     pub analyze_hovers: bool,
     pub auto_minimize: bool,
     pub favorites_first: bool,
+    pub last_favorites_offer_utc: Option<i64>,
     pub unavailable: Unavailable,
     pub ban_placement: Unavailable,
     pub show_advanced_winrates: bool,
@@ -49,6 +50,7 @@ impl Default for Settings {
             analyze_hovers: false,
             auto_minimize: false,
             favorites_first: false,
+            last_favorites_offer_utc: None,
             unavailable: Unavailable::Bottom,
             ban_placement: Unavailable::Bottom,
             show_advanced_winrates: true,
@@ -69,6 +71,12 @@ pub fn path() -> Option<PathBuf> {
 }
 
 impl Settings {
+    pub fn favorites_offer_due(&self, now: i64) -> bool {
+        const WEEK: i64 = 7 * 24 * 60 * 60;
+        self.last_favorites_offer_utc
+            .is_none_or(|last| now.saturating_sub(last) >= WEEK)
+    }
+
     pub fn toggle(&mut self, key: &str, slot: usize) {
         let Some(role) = self.pool.get_mut(slot) else {
             return;
@@ -149,6 +157,7 @@ mod tests {
         let mut prefs = Settings {
             site: "U.GG".into(),
             favorites_first: true,
+            last_favorites_offer_utc: Some(1_800_000_000),
             unavailable: Unavailable::Hidden,
             analyze_hovers: true,
             auto_minimize: true,
@@ -171,6 +180,9 @@ mod tests {
         )
         .unwrap();
         let legacy = Settings::load(&path).unwrap();
+        assert!(legacy.favorites_offer_due(1_800_000_000));
+        assert!(!loaded.favorites_offer_due(1_800_604_799));
+        assert!(loaded.favorites_offer_due(1_800_604_800));
         assert_eq!(legacy.scoring, Scoring::default());
         assert!(!legacy.auto_minimize);
         assert_eq!(legacy.unavailable, Unavailable::Bottom);

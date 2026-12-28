@@ -113,6 +113,12 @@ slint::slint! {
         }
         hit := TouchArea { mouse-cursor: pointer; clicked => { root.press(); } }
     }
+    component OptionsAction inherits FlatAction {
+        for i in 3 : Rectangle {
+            width: 4px; height: 4px; y: parent.height / 2 - 10px + i * 8px;
+            border-radius: 2px; background: root.ink;
+        }
+    }
     component Avatar inherits Rectangle {
         in property <Portrait> icon;
         background: Theme.surface; border-radius: 5px; clip: true;
@@ -170,13 +176,18 @@ slint::slint! {
         in property <bool> active;
         in property <bool> locked;
         callback press();
-        width: 20px; height: 34px;
-        VerticalLayout {
+        width: root.locked ? 42px : 20px; height: root.locked ? 40px : 34px;
+        if !root.locked : VerticalLayout {
             alignment: center; spacing: 0px;
             RoleIcon { slot: root.slot; width: 18px; height: 18px; opacity: root.active ? 1 : 0.5; }
-            if !root.locked : Label { text: round(root.probability * 100) + "%"; font-size: 9px; horizontal-alignment: center; color: root.active ? Theme.text : Theme.muted; }
-            if root.locked : Path { width: 12px; height: 12px; viewbox-width: 16; viewbox-height: 16;
-                stroke: Theme.text; stroke-width: 1.5px; commands: "M3 7 H13 V14 H3 Z M5 7 V5 A3 3 0 0 1 11 5 V7";
+            Label { text: round(root.probability * 100) + "%"; font-size: 9px; horizontal-alignment: center; color: root.active ? Theme.text : Theme.muted; }
+        }
+        if root.locked : Rectangle {
+            background: #141414aa; border-radius: 5px;
+            RoleIcon { x: 0px; y: 5px; slot: root.slot; width: 35px; height: 35px; }
+            Path { x: 24px; y: 0px; width: 18px; height: 18px; viewbox-width: 16; viewbox-height: 16;
+                fill: Theme.text; fill-rule: evenodd; stroke: Theme.panel; stroke-width: 1px;
+                commands: "M2 6 H4 V5 A4 4 0 0 1 12 5 V6 H14 V15 H2 Z M6 6 H10 V5 A2 2 0 0 0 6 5 Z";
             }
         }
         hit := TouchArea { mouse-cursor: pointer; clicked => { root.press(); } }
@@ -199,7 +210,7 @@ slint::slint! {
             property <color> tint: item.direction > 0 ? Theme.gain : item.direction < 0 ? Theme.loss : Theme.ally;
             Rectangle { x: 0px; width: 3px; background: card.tint; }
             VerticalLayout { padding-left: 16px; padding-right: 12px; alignment: center; spacing: 4px;
-                Label { text: item.title.to-uppercase(); font-weight: 700; color: card.tint; }
+                Label { text: item.title.to-uppercase(); font-size: 19px; font-weight: 700; font-italic: true; color: card.tint; }
                 Label { text: item.message; font-family: Theme.body; font-size: Theme.small; color: Theme.text; wrap: word-wrap; }
             }
         }
@@ -458,7 +469,7 @@ slint::slint! {
         callback sort(int);
         property <bool> compact: self.width < 740px;
         property <length> number-size: compact ? 19px : 23px;
-        spacing: compact ? 5px : 8px;
+        spacing: compact ? 5px : 6px;
         Label { width: 34px; horizontal-alignment: center; font-size: 22px;
             text: root.header ? "" : root.entry.favorite ? "★" : "☆";
             opacity: root.entry.favorite || root.reveal ? 1 : 0;
@@ -481,7 +492,7 @@ slint::slint! {
                     text: root.entry.pick.name.to-uppercase(); font-size: root.compact ? 18px : 21px;
                 }
                 Label { x: name.width + 6px; width: 29px; text: root.entry.tier;
-                    font-size: root.compact ? 21px : 24px; font-weight: 800; font-italic: true;
+                    font-size: root.compact ? 21px : 26px; font-weight: 800; font-italic: true;
                     color: root.entry.tier == "S+" ? #ca82ff : root.entry.tier == "S" ? #ff4949 : root.entry.tier == "A" ? #ff994d : root.entry.tier == "B" ? #f5cd4c : root.entry.tier == "C" ? #55d68a : #9797a1;
                 }
             }
@@ -517,6 +528,7 @@ slint::slint! {
         callback lock_role(int);
         callback options();
         property <bool> filled: pick.key != "";
+        property <bool> locked: root.pick.pinned && !root.live && root.pick.roles.length == 1;
         out property <bool> show-actions: root.filled && (area.has-hover || build.hovered || remove-button.hovered || more.hovered);
         min-height: 78px; vertical-stretch: 1; clip: true;
         background: selected ? accent.with-alpha(0.15) : area.has-hover || root.show-actions ? Theme.surface : Theme.primary;
@@ -547,12 +559,12 @@ slint::slint! {
         }
         if root.filled : Rectangle {
             x: parent.width - self.width - 2px; y: parent.height - self.height - 2px;
-            width: root.pick.roles.length * 21px; height: 34px;
+            width: root.locked ? 42px : root.pick.roles.length * 21px; height: root.locked ? 40px : 34px;
             HorizontalLayout {
                 spacing: 1px;
                 for role in root.pick.roles : RoleProbCell {
                     slot: role.slot; probability: role.probability; active: role.slot == root.pick.slot;
-                    locked: root.pick.pinned && !root.live;
+                    locked: root.locked;
                     press => { root.lock_role(role.slot); }
                 }
             }
@@ -580,10 +592,10 @@ slint::slint! {
             caption: "×"; accessible-label: "Remove " + root.pick.name; size: 22px; active: true;
             background: #141414e6; border-radius: 4px; press => { root.remove(); }
         }
-        more := FlatAction {
+        more := OptionsAction {
             visible: root.filled && !root.pick.hovering;
             x: parent.width - 29px; y: 5px; width: 26px; height: 30px;
-            caption: "⋮"; size: 24px; accessible-label: root.pick.name + " options";
+            active: true; accessible-label: root.pick.name + " options";
             background: #141414aa; border-radius: 4px; press => { root.options(); }
         }
     }
@@ -638,9 +650,9 @@ slint::slint! {
                 changed show-actions => { root.hover(role, self.show-actions && !self.pick.hovering); }
             }
         }
-        if !root.live : FlatAction {
-            x: parent.width - 28px; y: 6px; width: 26px; height: 32px;
-            caption: "⋮"; size: 24px; accessible-label: root.heading + " team options";
+        if !root.live : OptionsAction {
+            x: parent.width - 26px; y: 6px; width: 26px; height: 32px;
+            accessible-label: root.heading + " team options";
             press => { root.options(-1, -1); }
         }
     }
@@ -853,6 +865,8 @@ slint::slint! {
             root.focus-key = ""; root.preview-key = row.key; root.preview-slot = row.slot;
             root.analysis = true; root.category = 5; root.refresh();
         }
+        in property <bool> team-full;
+        in property <bool> draft-full;
         in property <[Pick]> allies;
                 in property <[int]> ally-order: [0,1,2,3,4];
                 in property <[int]> enemy-order: [0,1,2,3,4];
@@ -1070,13 +1084,9 @@ slint::slint! {
                         }
                         Rectangle { width: 9px; height: 9px; border-radius: 5px; border-width: 2px; border-color: gear.ink; }
                     }
-                    more := FlatAction {
+                    more := OptionsAction {
                         width: 32px; accessible-label: "Options"; active: root.options-open;
-                        press => { root.menu-index = root.site-index; root.options-open = true; keys.focus(); }
-                        for i in 3 : Rectangle {
-                            width: 4px; height: 4px; y: parent.height / 2 - 10px + i * 8px;
-                            border-radius: 2px; background: more.ink;
-                        }
+                        press => { root.menu-index = root.site-index; root.options-open = true; keys.focus(); };
                     }
                 }
             }
@@ -1180,7 +1190,7 @@ slint::slint! {
                                     height: 56px; border-radius: 6px; border-width: 2px;
                                     border-color: root.dodge-state == 2 ? Theme.opponent : #8bc28b;
                                     background: root.dodge-state == 2 ? Theme.opponent.with-alpha(0.15) : #8bc28b.with-alpha(0.1);
-                                    Label { text: root.dodge-message; horizontal-alignment: center; vertical-alignment: center; font-size: 20px; font-weight: 700;
+                                    Label { text: root.dodge-message.to-uppercase(); horizontal-alignment: center; vertical-alignment: center; font-size: root.width < 1140px ? 20px : 24px; font-weight: 700; font-italic: true;
                                         color: root.dodge-state == 2 ? Theme.loss : #8bc28b; }
                                 }
                                 if root.insights-good.length > 0 || root.insights-bad.length > 0 : VerticalLayout {
@@ -1368,7 +1378,14 @@ slint::slint! {
                         vertical-stretch: 1;
                         if root.rows.length == 0 : VerticalLayout {
                             alignment: center; spacing: 12px;
-                            Label { text: !root.ready ? root.notice : root.pool-only && !root.opponent ? "No eligible favorites. Turn off Favorites only or edit your favorites in Settings." : "No eligible picks. Try another role or team."; wrap: word-wrap; horizontal-alignment: center; }
+                            Label {
+                                                            text: !root.ready ? root.notice
+                                                                : root.draft-full ? "Draft complete. Open Draft Analysis to review both teams."
+                                                                : root.team-full ? "This team is full. Switch teams to see available picks."
+                                                                : root.pool-only && !root.opponent ? "No eligible favorites. Turn off Favorites only or edit your favorites in Settings."
+                                                                : "No eligible picks. Try another role or team.";
+                                                            wrap: word-wrap; horizontal-alignment: center;
+                                                        }
                             if root.failed : Chip { caption: "Retry download"; press => {root.retry();} }
                         }
                         ListView {

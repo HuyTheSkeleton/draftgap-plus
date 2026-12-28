@@ -1187,6 +1187,9 @@ impl Board {
 
         let i = w.get_opponent() as usize;
         let (team, enemy) = (&self.teams[i], &self.teams[1 - i]);
+        let team_full = team.iter().all(Option::is_some);
+        w.set_team_full(team_full);
+        w.set_draft_full(team_full && enemy.iter().all(Option::is_some));
         let scoring = self.prefs.scoring;
         if self
             .scores
@@ -2750,6 +2753,7 @@ mod tests {
         capture("ahri");
         board.manual[1][2] = Some("238".into());
         board.render(&w);
+        assert!(!w.get_team_full() && !w.get_draft_full());
         capture("matchup");
         w.set_filters_open(true);
         capture("filters");
@@ -2809,6 +2813,7 @@ mod tests {
         ]
         .map(|team| team.map(|key| Some(key.into())));
         board.render(&w);
+        assert!(w.get_team_full() && w.get_draft_full());
         capture("full");
         w.set_analysis(true);
         w.set_category(-1);

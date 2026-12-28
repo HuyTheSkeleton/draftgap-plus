@@ -195,9 +195,9 @@ fn tier_rank(tier: &str) -> u8 {
 }
 fn normalize(text: &str) -> String {
     text.chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect::<String>()
-        .to_ascii_lowercase()
+        .filter(|c| c.is_ascii_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(c))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 fn mix(data: &Data, team: &Team) -> DamageMix {
     let Some([physical, magic, pure]) = draft::damage_shares(&data.current, team) else {
@@ -1594,13 +1594,17 @@ impl Board {
                 w.set_patch(header::patch_label(&data.current.version, data.cached).into());
                 header::refresh(w, &data, chrono::Local::now());
                 self.scores = None;
-                // Queries never contain spaces, so a match cannot span the name and Riot ID.
+                // Spaces prevent a normalized query from matching across aliases.
                 self.search_names = data
                     .current
                     .champions
                     .iter()
                     .map(|(key, c)| {
-                        let terms = format!("{} {}", normalize(&c.name), normalize(&c.id));
+                        let mut terms = format!("{} {}", normalize(&c.name), normalize(&c.id));
+                        if let Some(name) = c.chinese_name() {
+                            terms.push(' ');
+                            terms.push_str(&normalize(name));
+                        }
                         (key.clone(), terms)
                     })
                     .collect();
@@ -3121,6 +3125,13 @@ mod tests {
     }
 
     #[test]
+    fn champion_search_keeps_chinese_characters_and_ascii_aliases() {
+        assert_eq!(normalize(" 九尾·妖狐 "), "九尾妖狐");
+        assert_eq!(normalize("Kai'Sa 虚空之女"), "kaisa虚空之女");
+        assert_eq!(normalize("K'SANTE 123"), "ksante123");
+    }
+
+    #[test]
     #[ignore = "release benchmark; requires published datasets in native/target"]
     fn search_refresh() {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -3559,11 +3570,15 @@ mod tests {
         assert!(names.windows(2).all(|pair| pair[0] <= pair[1]));
         w.set_sort_column(-1);
         board.render(&w);
-        for query in ["wukong", "Monkey King"] {
+        for query in ["wukong", "Monkey King", "齐天大圣", "齐天·大"] {
             w.set_query(query.into());
             board.render(&w);
-            assert!(w.get_rows().iter().any(|row| row.key == "62"));
+            assert!(w.get_rows().row_count() > 0);
+            assert!(w.get_rows().iter().all(|row| row.key == "62"));
         }
+        w.set_query("不存在".into());
+        board.render(&w);
+        assert_eq!(w.get_rows().row_count(), 0);
         w.set_query("Ahri".into());
         w.set_filter(2);
         board.render(&w);
@@ -3597,7 +3612,12 @@ mod tests {
         board.render(&w);
         assert_eq!(w.get_pool_count(), 1);
         assert!(w.get_roster().iter().any(|c| c.key == "103" && c.favorite));
-        for (query, expected) in [("Kai'Sa", Some("145")), ("kongmonkey", None)] {
+        for (query, expected) in [
+            ("Kai'Sa", Some("145")),
+            ("虚空之女", Some("145")),
+            ("kongmonkey", None),
+            ("monkeyking齐天", None),
+        ] {
             w.set_pool_search(query.into());
             board.render(&w);
             let roster = w.get_roster();

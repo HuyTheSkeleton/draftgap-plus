@@ -44,8 +44,26 @@ pub struct Dataset {
 pub struct Champion {
     pub id: String,
     pub name: String,
+    i18n: Option<ChampionTranslations>,
     #[serde(rename = "statsByRole")]
     roles: BTreeMap<usize, RoleData>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChampionTranslations {
+    #[serde(rename = "zh_CN")]
+    zh_cn: Option<ChampionTranslation>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChampionTranslation {
+    name: Option<String>,
+}
+
+impl Champion {
+    pub fn chinese_name(&self) -> Option<&str> {
+        self.i18n.as_ref()?.zh_cn.as_ref()?.name.as_deref()
+    }
 }
 
 type PairTable = BTreeMap<usize, PairRow>;

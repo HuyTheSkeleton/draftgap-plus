@@ -156,6 +156,15 @@ fn mix(data: &Data, team: &Team) -> DamageMix {
         .into(),
     }
 }
+fn reading(row: &draft::Contribution, title: &str, reverse: bool) -> ui::Reading {
+    let rate = |value| percent(if reverse { 1.0 - value } else { value });
+    ui::Reading {
+        title: title.into(),
+        adjusted: rate(row.rate),
+        observed: row.observed().map_or_else(|| "—".into(), rate),
+        games: format!("{:.0}", row.games.ceil()).into(),
+    }
+}
 fn metric(title: &str, rate: f64, absolute: bool) -> Metric {
     let diff = (rate - 0.5) * 100.;
     let direction = if diff.abs() < 0.005 {
@@ -261,6 +270,7 @@ impl Board {
         let old_position = self.order[i].position(slot as usize);
         self.order[i].0.swap(position, old_position);
         self.manual[i][slot as usize] = Some(key.to_string());
+        w.invoke_suppress_hints();
         w.set_filter(-1);
         w.set_pool_only(false);
         w.set_query(SharedString::new());
@@ -443,6 +453,7 @@ impl Board {
             if let draft::Factor::Champion(role) = row.factor {
                 if let Some(key) = team[role].as_deref() {
                     rows.push(ui::ChampionRow {
+                        reading: reading(&row, &self.pick(Some(key), role).name, false),
                         role: role as i32,
                         pick: self.pick(Some(key), role),
                         rate: percent(row.rate),
@@ -476,9 +487,14 @@ impl Board {
                 };
                 let ally_rate = row.rate;
                 let opponent_rate = 1.0 - ally_rate;
+                let ally = self.pick(Some(ally_key), a);
+                let opponent = self.pick(Some(enemy_key), b);
+                let (ally_name, enemy_name) = (&ally.name, &opponent.name);
                 rows.push(ui::MatchupRow {
-                    ally: self.pick(Some(ally_key), a),
-                    opponent: self.pick(Some(enemy_key), b),
+                    ally_sample: reading(&row, &format!("{ally_name} vs {enemy_name}"), false),
+                    enemy_sample: reading(&row, &format!("{enemy_name} vs {ally_name}"), true),
+                    ally,
+                    opponent,
                     ally_rate: percent(ally_rate),
                     ally_wr: ally_rate as f32,
                     opponent_rate: percent(opponent_rate),
@@ -506,9 +522,13 @@ impl Board {
                 let Some(second_key) = team[b].as_deref() else {
                     return;
                 };
+                let first = self.pick(Some(first_key), a);
+                let second = self.pick(Some(second_key), b);
+                let label = format!("{} + {}", first.name, second.name);
                 rows.push(ui::DuoRow {
-                    first: self.pick(Some(first_key), a),
-                    second: self.pick(Some(second_key), b),
+                    reading: reading(&row, &label, false),
+                    first,
+                    second,
                     rate: percent(row.rate),
                     winrate: row.rate as f32,
                     games: format!("{:.0}", row.games).into(),
@@ -695,10 +715,13 @@ impl Board {
                         impact.rate = "—".into();
                         impact.direction = 0;
                     }
+                    let first = self.pick(trial[a].as_deref(), a);
+                    let label = format!("{} {relation} {}", first.name, b.name);
                     rows.push((
                         row.rate,
                         Detail {
-                            first: self.pick(trial[a].as_deref(), a),
+                            reading: reading(&row, label.trim(), false),
+                            first,
                             second: b,
                             relation: relation.into(),
                             games: format!("{:.0}", row.games).into(),
@@ -751,6 +774,169 @@ impl Board {
                 metric("Winrate", summary.overall, true)
             },
         ]));
+    }
+    fn report(
+        &self,
+        opponent: bool,
+        pick: &Pick,
+        preview_enemy: bool,
+        preview: &Pick,
+    ) -> ui::Report {
+        let Some(data) = &self.data else {
+            return Default::default();
+        };
+        // A linked champion sees the same hypothetical draft, even across teams.
+        let mut teams = self.teams.clone();
+        if !preview.key.is_empty() {
+            let Some(slot) = teams[preview_enemy as usize].get_mut(preview.slot as usize) else {
+                return Default::default();
+            };
+            if slot.is_some() {
+                return Default::default();
+            }
+            *slot = Some(preview.key.to_string());
+        }
+        let side = opponent as usize;
+        let (team, enemy) = (&teams[side], &teams[1 - side]);
+        let role = pick.slot as usize;
+        if team.get(role).and_then(Option::as_deref) != Some(pick.key.as_str()) {
+            return Default::default();
+        }
+        let Some(champion) = data.current.champions.get(pick.key.as_str()) else {
+            return Default::default();
+        };
+        let scoring = self.prefs.scoring;
+        let Some(summary) =
+            scoring.champion_summary(&data.current, &data.history, team, enemy, role)
+        else {
+            return Default::default();
+        };
+        let mut lines = vec![];
+        let mut base = ui::Reading::default();
+        scoring.analyze(&data.current, &data.history, team, enemy, |row| {
+            use draft::Factor::*;
+            let (other, relation) = match row.factor {
+                Champion(a) if a == role => {
+                    base = reading(&row, &pick.name, false);
+                    return;
+                }
+                Matchup(a, b) if a == role => (self.pick(enemy[b].as_deref(), b), "vs"),
+                Duo(a, b) if a == role || b == role => {
+                    let partner = if a == role { b } else { a };
+                    (self.pick(team[partner].as_deref(), partner), "+")
+                }
+                _ => return,
+            };
+            let label = format!("{} {relation} {}", pick.name, other.name);
+            lines.push(Detail {
+                first: pick.clone(),
+                second: other,
+                relation: relation.into(),
+                games: format!("{:.0}", row.games.ceil()).into(),
+                impact: metric("", row.rate, false),
+                reading: reading(&row, &label, false),
+            });
+        });
+        lines.sort_by(|a, b| {
+            b.relation
+                .cmp(&a.relation)
+                .then_with(|| b.impact.winrate.total_cmp(&a.impact.winrate))
+        });
+        let mut metrics = vec![];
+        if !scoring.ignore_champion_winrates {
+            metrics.push(metric("Base strength", summary.champions, true));
+        }
+        metrics.extend([
+            metric("Matchups", summary.matchups, true),
+            metric("Duos", summary.duos, true),
+            metric("Combined", summary.overall, true),
+        ]);
+        ui::Report {
+            lines: model(lines),
+            metrics: model(metrics),
+            base,
+            build: build_url(&champion.id, ROLES[role], &self.prefs.site)
+                .unwrap_or_default()
+                .into(),
+        }
+    }
+    fn hints(&self, enemy: bool, row: &Row) -> ModelRc<ui::Insight> {
+        use slint::Model;
+        let report = self.report(enemy, &row.pick, enemy, &row.pick);
+        let mut hints = vec![];
+        let mut add = |title: &str, message: String, direction| {
+            hints.push(ui::Insight {
+                title: title.into(),
+                message: message.into(),
+                direction,
+            })
+        };
+        if !self.prefs.scoring.ignore_champion_winrates {
+            if let Some(base) = report.metrics.row_data(0) {
+                let label = if base.winrate >= 0.51 {
+                    "Strong overall"
+                } else if base.winrate <= 0.49 {
+                    "Weak overall"
+                } else {
+                    "Average overall"
+                };
+                add(
+                    label,
+                    base.rate.to_string(),
+                    if base.winrate >= 0.5 { 1 } else { -1 },
+                );
+            }
+        }
+        if row.games_value >= 75000.0 || row.games_value <= 10000.0 {
+            let popular = row.games_value >= 75000.0;
+            add(
+                if popular {
+                    "Popular pick"
+                } else {
+                    "Unpopular pick"
+                },
+                format!("{} games", row.games),
+                if popular { 1 } else { -1 },
+            );
+        }
+        for (relation, strong, weak) in [
+            ("+", "Strong with", "Weak with"),
+            ("vs", "Strong against", "Weak against"),
+        ] {
+            for (label, sign) in [(strong, 1), (weak, -1)] {
+                let mut pairs: Vec<_> = report
+                    .lines
+                    .iter()
+                    .filter(|line| {
+                        line.relation == relation
+                            && if sign == 1 {
+                                line.impact.winrate >= 0.51
+                            } else {
+                                line.impact.winrate <= 0.49
+                            }
+                    })
+                    .collect();
+                if sign < 0 {
+                    pairs.reverse();
+                }
+                let names = pairs
+                    .iter()
+                    .take(3)
+                    .map(|line| {
+                        format!(
+                            "{} {:+.1}%",
+                            line.second.name,
+                            (line.impact.winrate - 0.5) * 100.
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if !names.is_empty() {
+                    add(label, names.join(" · "), sign);
+                }
+            }
+        }
+        hints.sort_by_key(|h| -h.direction);
+        model(hints)
     }
     fn interaction(&self, pair: Option<draft::Interaction>, team: &Team) -> ui::PairMark {
         let Some(pair) = pair else {
@@ -1153,6 +1339,7 @@ impl Board {
                 });
             }
         }
+        w.set_hint_index(-1);
         w.set_hover_note(SharedString::new());
         // A live update or filter change can put a different champion at the same index.
         w.set_selected_row(-1);
@@ -1201,6 +1388,9 @@ impl Board {
                     if a==allies && b==enemies && c==bans && d==fixed);
                 if !only_hovers || w.get_analyze_hovers() {
                     w.set_card_menu(false);
+                    if w.get_live() || matches!(event, Event::Draft { .. }) {
+                        w.invoke_close_reports();
+                    }
                     w.set_preview_key(SharedString::new());
                 }
                 if !only_hovers {
@@ -1284,6 +1474,14 @@ fn clear_filters(w: &DraftWindow) {
     w.set_filter(-1);
     w.set_query(SharedString::new());
     w.set_opponent(false);
+}
+fn setup_reports(w: &DraftWindow, board: &Rc<RefCell<Board>>) {
+    let state = board.clone();
+    w.on_load_report(move |enemy, pick, preview_enemy, preview| {
+        state.borrow().report(enemy, &pick, preview_enemy, &preview)
+    });
+    let state = board.clone();
+    w.on_load_hints(move |enemy, row| state.borrow().hints(enemy, &row));
 }
 fn setup_header(w: &DraftWindow) {
     w.set_app_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
@@ -1452,6 +1650,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         w.set_notice("Retrying…".into());
         retry.load();
     });
+    setup_reports(&window, &board);
     let state = board.clone();
     let weak = window.as_weak();
     window.on_refresh(move || state.borrow_mut().render(&weak.unwrap()));
@@ -1686,8 +1885,9 @@ mod tests {
         assert_eq!(w.get_filter(), -1);
         assert_eq!(w.get_manual_position(), 0);
         click(75., 410.);
-        assert_eq!(w.get_focus_key(), "103");
-        clear_filters(&w);
+        assert_eq!(w.get_report_pick().key, "103");
+        assert!(w.get_report_open() && !w.get_analysis());
+        w.invoke_close_reports();
         click(30., 437.);
         assert_eq!(action.take(), Some(("build", false, 2)));
         click(145., 384.);
@@ -1713,7 +1913,8 @@ mod tests {
         w.set_live(true);
         click(116., 384.);
         assert_eq!(action.get(), None);
-        assert_eq!(w.get_focus_key(), "103");
+        assert!(w.get_report_open());
+        assert_eq!(w.get_report_pick().key, "103");
     }
 
     #[test]
@@ -1791,6 +1992,7 @@ mod tests {
         screen.set_size(PhysicalSize::new(980, 635));
         w.set_rows(model(vec![Row {
             key: "103".into(),
+            pick: Board::default().pick(Some("103"), 2),
             slot: 2,
             ..Default::default()
         }]));
@@ -1839,10 +2041,27 @@ mod tests {
         assert_eq!(action.take(), Some(("star", "103".into(), 2)));
         click(350., 260.);
         assert_eq!(action.take(), Some(("pick", "103".into(), 2)));
+        assert_eq!(w.get_hint_index(), 0);
+        w.invoke_suppress_hints();
+        let point = |x| {
+            w.window()
+                .dispatch_event(platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(x, 260.),
+                });
+            platform::update_timers_and_animations();
+        };
+        point(350.);
+        assert!(w.get_waiting_for_movement());
+        assert_eq!(w.get_hint_index(), -1);
+        point(351.);
+        assert_eq!(w.get_hint_index(), 0);
         click(770., 260.);
         assert_eq!(action.take(), None);
-        assert_eq!(w.get_preview_key(), "103");
-        assert_eq!(w.get_category(), 5);
+        assert!(w.get_report_open() && !w.get_analysis());
+        assert_eq!(w.get_report_pick().key, "103");
+        assert!(w.get_preview_key().is_empty());
+        w.invoke_close_reports();
+        assert!(w.get_pool_only() && w.get_sort_descending());
     }
 
     #[test]
@@ -2088,6 +2307,68 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires published datasets in native/target"]
+    fn linked_reports_keep_the_preview_and_draft_focus() {
+        use slint::platform::{Key, WindowEvent};
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(980, 635));
+        let board = Rc::new(RefCell::new(Board::default()));
+        setup_reports(&w, &board);
+        w.set_filter(2);
+        w.set_query("ahri".into());
+        board.borrow_mut().manual[1][2] = Some("238".into());
+        board.borrow_mut().manual[0][4] = Some("111".into());
+        board
+            .borrow_mut()
+            .receive(&w, Message::Loaded(Ok(fixture_data())));
+        let original = board.borrow().teams.clone();
+        let row = w.get_rows().row_data(0).unwrap();
+        assert_eq!(row.key, "103");
+        assert!(board.borrow().hints(false, &row).row_count() > 0);
+        let click = |x, y| click_at(&w, &screen, x, y);
+        let escape = || {
+            w.window().dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Escape.into(),
+            });
+            w.window().dispatch_event(WindowEvent::KeyReleased {
+                text: Key::Escape.into(),
+            });
+            platform::update_timers_and_animations();
+        };
+        w.set_selected_row(0);
+        w.invoke_focus_search();
+        click(770., 260.);
+        assert_eq!(w.get_report_pick().key, "103");
+        let report = w.get_report();
+        assert_eq!(report.lines.row_count(), 2);
+        let matchup = report.lines.row_data(0).unwrap();
+        assert_eq!(matchup.second.key, "238");
+        assert_ne!(matchup.reading.observed, "—");
+        assert_eq!(matchup.reading.adjusted, matchup.impact.rate);
+        click(720., 300.);
+        assert!(w.get_reading_open());
+        escape();
+        assert!(!w.get_reading_open() && w.get_report_open());
+        click(240., 300.);
+        assert_eq!(w.get_report_pick().key, "238");
+        assert_eq!(w.get_report().lines.row_count(), 2);
+        assert!(w
+            .get_report()
+            .lines
+            .iter()
+            .any(|line| line.second.key == "103"));
+        escape();
+        assert!(!w.get_report_open() && w.get_draft_search_focused());
+        assert_eq!(w.get_selected_row(), 0);
+        assert_eq!(w.get_filter(), 2);
+        assert_eq!(w.get_query(), "ahri");
+        assert_eq!(board.borrow().teams, original);
+    }
+
+    #[test]
     #[ignore = "release benchmark; requires published datasets in native/target"]
     fn search_refresh() {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -2295,7 +2576,16 @@ mod tests {
         w.set_filters_open(true);
         capture("filters");
         w.set_filters_open(false);
+        let reports = Rc::new(RefCell::new(board));
+        setup_reports(&w, &reports);
         capture("hover");
+        let candidate = w.get_rows().row_data(0).unwrap();
+        w.invoke_inspect(false, candidate.pick, true);
+        capture("champion-dialog");
+        w.invoke_decompose(w.get_report().lines.row_data(0).unwrap().reading);
+        capture("winrate-dialog");
+        w.invoke_close_reports();
+        let mut board = std::mem::take(&mut *reports.borrow_mut());
         w.set_selected_row(0);
         capture("selection");
         w.set_selected_row(-1);

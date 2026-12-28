@@ -364,6 +364,11 @@ impl Pair {
     }
 
     fn evaluate(self, a: &Pick<'_>, b: &Pick<'_>, prior_games: f64) -> (f64, f64) {
+        let (value, sample, _) = self.evaluate_sample(a, b, prior_games);
+        (value, sample.games)
+    }
+
+    fn evaluate_sample(self, a: &Pick<'_>, b: &Pick<'_>, prior_games: f64) -> (f64, Stats, f64) {
         let forward = self.stats(a, b);
         let reverse = self.stats(b, a);
         let (expected, reverse_wins) = match self {
@@ -379,11 +384,12 @@ impl Pair {
             games: (forward.games + reverse.games) / 2.0,
         };
         if combined.games == 0.0 {
-            return (0.0, 0.0);
+            return (0.0, combined, expected);
         }
         (
             rating(combined.adjusted_rate(probability(expected), prior_games)) - expected,
-            combined.games,
+            combined,
+            expected,
         )
     }
 }
@@ -411,6 +417,18 @@ pub struct Contribution {
     pub factor: Factor,
     pub games: f64,
     pub rate: f64,
+    sample: Stats,
+    expected: f64,
+}
+
+impl Contribution {
+    // Normalize the raw sample just like the model, but without its risk prior.
+    pub fn observed(&self) -> Option<f64> {
+        (self.games > 0.0).then(|| match self.factor {
+            Factor::Champion(_) => self.sample.rate(),
+            _ => probability(rating(self.sample.rate()) - self.expected),
+        })
+    }
 }
 
 pub struct Summary {
@@ -488,27 +506,36 @@ impl Scoring {
         for (i, ally) in allies.iter().enumerate() {
             if !self.ignore_champion_winrates {
                 champions += ally.champion_rating;
+                let sample = current.stats(ally.key, ally.role);
                 visit(Contribution {
                     factor: Factor::Champion(ally.role),
-                    games: current.stats(ally.key, ally.role).games,
+                    games: sample.games,
+                    sample,
+                    expected: 0.0,
                     rate: probability(ally.champion_rating),
                 });
             }
             for partner in &allies[i + 1..] {
-                let (rating, games) = Pair::Duo.evaluate(ally, partner, prior_games);
+                let (rating, sample, expected) =
+                    Pair::Duo.evaluate_sample(ally, partner, prior_games);
                 duos += rating;
                 visit(Contribution {
                     factor: Factor::Duo(ally.role, partner.role),
-                    games,
+                    games: sample.games,
+                    sample,
+                    expected,
                     rate: probability(rating),
                 });
             }
             for opponent in &opponents {
-                let (rating, games) = Pair::Matchup.evaluate(ally, opponent, prior_games);
+                let (rating, sample, expected) =
+                    Pair::Matchup.evaluate_sample(ally, opponent, prior_games);
                 matchups += rating;
                 visit(Contribution {
                     factor: Factor::Matchup(ally.role, opponent.role),
-                    games,
+                    games: sample.games,
+                    sample,
+                    expected,
                     rate: probability(rating),
                 });
             }
@@ -970,6 +997,20 @@ mod tests {
         let b = scoring
             .champion_summary(&data, &data, &team, &enemy, 1)
             .unwrap();
+        scoring.analyze(&data, &data, &team, &enemy, |row| match row.factor {
+            Factor::Champion(0) => close(row.observed().unwrap(), 0.6),
+            Factor::Duo(0, 1) => {
+                close(row.games, 500.0);
+                close(
+                    row.observed().unwrap(),
+                    probability(rating(0.8) - rating(0.6)),
+                );
+                assert!(row.rate < row.observed().unwrap());
+            }
+            Factor::Matchup(0, 2) => assert!(row.observed().is_none()),
+            Factor::Matchup(1, 2) => close(row.observed().unwrap(), 0.3),
+            _ => (),
+        });
         close(a.champions, 0.6);
         close(b.champions, 0.5);
         close(a.duos, b.duos);
@@ -1251,6 +1292,11 @@ mod tests {
                     factor,
                     rate,
                     games,
+                    sample: Stats {
+                        wins: games * rate,
+                        games,
+                    },
+                    expected: 0.0,
                 },
                 &mut duo,
                 &mut matchup,

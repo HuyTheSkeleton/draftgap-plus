@@ -4278,11 +4278,11 @@ mod tests {
                 .dispatch_event(platform::WindowEvent::KeyReleased { text });
         };
         let click = |x, y| click_at(&w, &screen, x, y);
-        click(615., 386.);
+        click(615., 484.);
         assert!(w.get_overview_help());
         press(platform::Key::Return);
         assert!(!w.get_overview_help());
-        click(751., 386.);
+        click(751., 484.);
         assert!(w.get_expanded_insights());
         press(platform::Key::Return);
         assert!(!w.get_expanded_insights());
@@ -4290,7 +4290,7 @@ mod tests {
         // Exercise the actual buttons on both rows, including the stacked enemy targets.
         for (column, x) in [255., 405., 560., 720.].into_iter().enumerate() {
             let mut ally_y = 0.;
-            for y in [250., 330.] {
+            for y in [298., 404.] {
                 click(x, y);
                 let position = w.get_overview_scroll_y();
                 assert!(position < -200., "metric {column} at {y}");
@@ -4302,7 +4302,7 @@ mod tests {
                         w.get_expanded_contributions()
                     ][column]
                 );
-                if y == 250. {
+                if y == 298. {
                     ally_y = position;
                 } else if column == 1 {
                     assert_eq!(position, ally_y);
@@ -4315,16 +4315,16 @@ mod tests {
                 w.set_overview_scroll_y(0.);
             }
         }
-        click(405., 250.);
+        click(405., 298.);
         let position = w.get_overview_scroll_y();
-        click(750., 180.);
+        click(750., 194.);
         assert!(!w.get_expanded_matchups());
         assert_eq!(w.get_overview_scroll_y(), position);
         press(platform::Key::Return);
         assert!(w.get_expanded_matchups());
         assert_eq!(w.get_overview_scroll_y(), position);
         assert_eq!(w.get_matchups().row_count(), 5);
-        click(270., 244.);
+        click(270., 279.);
         assert_eq!(w.get_report_pick().key, "86");
         let report = w.get_report();
         w.invoke_decompose(report.lines.row_data(0).unwrap().reading);
@@ -4335,22 +4335,22 @@ mod tests {
         assert_eq!(w.get_overview_scroll_y(), position);
         press(platform::Key::Return);
         assert!(!w.get_expanded_matchups(), "return focus to the disclosure");
-        click(762., 244.);
+        click(762., 279.);
         assert!(w.get_reading_open());
         press(platform::Key::Escape);
         assert_eq!(w.get_overview_scroll_y(), position);
         let weak = w.as_weak();
         let state = board.clone();
         w.on_refresh(move || state.borrow_mut().render(&weak.unwrap()));
-        click(667., 180.);
+        click(650., 194.);
         assert!(!w.get_head_to_head());
         assert_eq!(w.get_matchups().row_count(), 25);
         let all_total = w.get_matchup_footer().ally_rate;
-        click(750., 180.);
+        click(750., 194.);
         assert!(w.get_expanded_matchups());
         assert_eq!(w.get_overview_scroll_y(), position);
         assert_eq!(w.get_matchup_footer().ally_rate, all_total);
-        click(570., 180.);
+        click(570., 194.);
         assert!(w.get_head_to_head());
         assert_eq!(w.get_matchups().row_count(), 5);
         w.set_overview_scroll_y(0.);
@@ -4375,13 +4375,13 @@ mod tests {
         }
         assert!(!w.get_scale_champions());
         assert!(w.get_scale_takeaway().contains("min"));
-        click_at(&w, &screen, 315., 435.);
+        click_at(&w, &screen, 315., 494.);
         assert_eq!(w.get_scale_bucket(), 0);
         press(platform::Key::RightArrow);
         assert_eq!(w.get_scale_bucket(), 1);
         w.window()
             .dispatch_event(platform::WindowEvent::PointerMoved {
-                position: slint::LogicalPosition::new(735., 435.),
+                position: slint::LogicalPosition::new(735., 494.),
             });
         platform::update_timers_and_animations();
         assert_eq!(w.get_scale_bucket(), 1, "hover only previews");
@@ -4395,7 +4395,7 @@ mod tests {
         assert_eq!(w.get_scale_bucket(), 4);
         press(platform::Key::LeftArrow);
         assert_eq!(w.get_scale_bucket(), 3);
-        click_at(&w, &screen, 712., 312.);
+        click_at(&w, &screen, 712., 340.);
         assert!(w.get_scale_champions());
         press(platform::Key::Return);
         assert!(!w.get_scale_champions());
@@ -4533,7 +4533,7 @@ mod tests {
         assert_eq!(base.rate, "Off");
         w.set_expanded_champions(false);
         w.set_overview_scroll_y(0.);
-        click(255., 250.);
+        click(255., 298.);
         assert!(!w.get_expanded_champions());
         assert_eq!(w.get_overview_scroll_y(), 0.);
         assert!(!base.available && base.jump_target == -1);
@@ -4558,9 +4558,25 @@ mod tests {
         let output = std::env::var_os("DRAFTGAP_VISUAL_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| "target/visual/current".into());
-        let review = std::env::var_os("DRAFTGAP_UI_REVIEW").is_some();
+        let review = std::env::var_os("DRAFTGAP_UI_REVIEW");
         let capture = |name: &str| {
-            if review
+            let analysis_only = review.as_deref() == Some(std::ffi::OsStr::new("analysis"));
+            if analysis_only
+                && !matches!(
+                    name,
+                    "analysis-overview-full"
+                        | "analysis-contributions-sorted"
+                        | "analysis-lanes"
+                        | "analysis-champions"
+                        | "analysis-opponent-duos"
+                        | "analysis-scaling-champions"
+                        | "analysis-scaling-full-35-plus"
+                )
+            {
+                return;
+            }
+            if !analysis_only
+                && review.is_some()
                 && !matches!(
                     name,
                     "matchup"
@@ -4582,10 +4598,10 @@ mod tests {
 
             // Jump via the metric cards after each resize: tables switch between stacked and paired.
             let jump = match name {
-                "analysis-contributions-sorted" => Some((0.75, 250.)),
-                "analysis-champions" => Some((0.25, 250.)),
-                "analysis-opponent-duos" => Some((7. / 12., 330.)),
-                "analysis-lanes" | "analysis-matchups-sorted" => Some((5. / 12., 330.)),
+                "analysis-contributions-sorted" => Some((0.75, 298.)),
+                "analysis-champions" => Some((0.25, 298.)),
+                "analysis-opponent-duos" => Some((7. / 12., 404.)),
+                "analysis-lanes" | "analysis-matchups-sorted" => Some((5. / 12., 404.)),
                 _ => None,
             };
             for (width, height) in [
@@ -4596,7 +4612,7 @@ mod tests {
                 (1920, 1080),
                 (2560, 1440),
             ] {
-                if review && width > 1220 {
+                if review.is_some() && width > 1220 {
                     continue;
                 }
                 let dir = output.join(format!("{width}x{height}"));

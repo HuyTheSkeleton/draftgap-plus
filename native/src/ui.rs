@@ -1,8 +1,8 @@
 slint::slint! {
     #[edition = "1.19"]
     import { ListView, Palette, ScrollView, Switch } from "std-widgets.slint";
-    import "../../apps/frontend/public/fonts/Oswald-VariableFont_wght.ttf";
-    import "../../apps/frontend/public/fonts/OpenSans-VariableFont_wdth,wght.ttf";
+    import "../assets/fonts/Oswald-VariableFont_wght.ttf";
+    import "../assets/fonts/OpenSans-VariableFont_wdth,wght.ttf";
 
     global Theme {
         out property <string> display: "Oswald";

@@ -143,11 +143,9 @@ fn restore(app: DraftWindow) {
 }
 
 fn tray(app: &DraftWindow) -> Option<TrayIcon> {
-    let pixels = image::load_from_memory(include_bytes!(
-        "../../apps/frontend/src-tauri/icons/32x32.png"
-    ))
-    .ok()?
-    .into_rgba8();
+    let pixels = image::load_from_memory(include_bytes!("../assets/icons/32x32.png"))
+        .ok()?
+        .into_rgba8();
     let icon = tray_icon::Icon::from_rgba(pixels.into_raw(), 32, 32).ok()?;
     let show = MenuItem::new("Show DraftGap+", true, None);
     let quit = MenuItem::new("Exit", true, None);

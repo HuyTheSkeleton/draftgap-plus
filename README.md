@@ -1,6 +1,13 @@
 # DraftGap+ (Unofficial Mod)
 
-**DraftGap+** is a modified version of the original **DraftGap** application. It retains all the powerful statistical tools of the original software while introducing new features to provide deeper insight during the drafting phase.
+[![Native Windows checks](https://github.com/HuyTheSkeleton/draftgap-plus/actions/workflows/native-check.yml/badge.svg)](https://github.com/HuyTheSkeleton/draftgap-plus/actions/workflows/native-check.yml)
+[![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?logo=windows&logoColor=white)](#prerequisites)
+[![Rust](https://img.shields.io/badge/Rust-stable%20MSVC-orange?logo=rust&logoColor=white)](#building-from-source)
+[![Native version](https://img.shields.io/badge/native-1.0.0--dev.1-blue)](#changelog)
+
+![DraftGap+ icon](native/assets/icons/32x32.png)
+
+**DraftGap+** is a modified version of the original **DraftGap** application. It retains all the powerful statistical tools of the original software while introducing new features to provide deeper insight during the drafting phase. The Windows desktop app is the standalone Rust/Slint **native app** in `native/`.
 
 ## ⚠️ Attribution & Disclaimer
 
@@ -10,6 +17,48 @@ This project is a personal fork and is **not** affiliated with the original Draf
 - **Original Creator:** vigovlugt
 
 Full credit belongs to the original creator for the core architecture and logic. I have modified this version to suit my personal drafting preferences and am sharing it for educational purposes.
+
+## 🖥️ Windows desktop app (native)
+
+The primary desktop app is the Rust/Slint build in `native/`. It is a standalone Windows executable with its own settings, window placement, tray icon, startup entry and update-key contract. It supports manual drafts and read-only League of Legends champion select (locked picks, bans and optional hover analysis), and does not need Node.js, pnpm, Tauri or frontend files to build or run.
+
+The Tauri `v4.6.0` app (source at commit `bb7426c8`, preserved under `apps/frontend/` and `packages/core/`) remains as the read-only behavioral reference and fallback until native parity acceptance. The frozen scoring parity fixtures in `native/tests/reference.json` come from that pinned checkout. `native/tests/reference.cjs` is only a pinned-checkout regeneration script, not a runtime or build dependency.
+
+## ✅ Prerequisites
+
+- Windows 10/11 x64.
+- [Stable Rust](https://rustup.rs/) with the MSVC toolchain.
+- Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK.
+- League of Legends is optional for manual drafts; it is only read (never controlled) for live champion-select sync.
+
+Node.js, pnpm and Tauri are not required for the native app.
+
+## 🔧 Building from source
+
+From the repository root in PowerShell:
+
+```powershell
+cargo test --manifest-path native/Cargo.toml --locked --all-targets
+cargo run --manifest-path native/Cargo.toml --locked --release
+cargo build --manifest-path native/Cargo.toml --locked --release
+```
+
+The release executable is `native/target/release/draftgap-native.exe`. From `native/`, the standard Cargo commands are `cargo test --locked --all-targets` and `cargo build --locked --release`. Optional fixture and visual-baseline procedures are described in [`native/README.md`](native/README.md).
+
+## 📥 Installation and migration
+
+**Public download (unchanged for now):** the repository's **Releases** tab still hosts the existing Tauri `v4.6.0` `.msi` installer. A signed native installer, automatic updates and the public Latest switch are not published yet; until then, you can build and run the native app from source with the commands above.
+
+### One-time manual migration from Tauri
+
+The native app is a separate desktop app, **not a downgrade** from Tauri `v4.6.0` to `1.0.0`. It has its own installer identity, install path, settings file and startup entry (`DraftGapPlusNative`), separate from the Tauri app. Nothing is transferred automatically.
+
+1. Exit Tauri completely, including its tray icon (right-click the tray icon → **Exit**), and confirm no DraftGap process remains.
+2. If Tauri's **Start with Windows** is enabled, turn it off (or disable its startup entry) so only one DraftGap+ app starts at sign-in.
+3. Install and launch the native app, then verify the window, tray icon, Settings and favorites. Native does not silently remove or convert Tauri preferences.
+4. Optionally uninstall Tauri from Windows Settings → Apps after the native app is verified.
+
+Keep the previous Tauri installer and its user data available for rollback. Native preferences such as favorites start separate; a compatible automatic or explicit import is not promised and would be a separate, explicitly reviewed step.
 
 ## 🆕 What's New in DraftGap+?
 
@@ -35,38 +84,63 @@ In the original app, suggestions showed the _total_ resulting winrate. It was ha
 
 When you hover over a suggested champion, the UI shows a tooltip with matchup breakdowns, synergy score, and delta components, letting you understand _why_ a recommendation was made without leaving the draft screen.
 
-### 4. Analysis Tab Insight
+### 4. Draft Analysis
 
-The Analysis tab provides quick, aggregated context about each champion in the lobby. Rather than live matchup math, it shows general popularity and strength indicators:
-
-- **Popularity:** how frequently a champion is picked in the dataset (useful for understanding meta relevance).
-- **General power level:** a simple strong/weak rating derived from overall winrates.
-- **Who counters who:** if the champion is statistically weak or strong against your current picks.
+The native app's Draft Analysis provides quick, aggregated context for the current draft: champion matchups, duos, scaling and provisional insights for the selected side. The red, blue and white bars show physical, magic and true damage shares.
 
 ### 5. Draft Training Mode
 
-DraftGap+ now includes a focused training loop for practicing draft decisions directly inside the app. Build a realistic draft state, review ranked recommendations.
+DraftGap+ includes a focused training loop for practicing draft decisions directly inside the app: set up the scenario, choose your lane and pick order, then play keyboard-first rounds.
 
-- **Set up the scenario:** choose your lane and pick order, then start a training round from Settings.
-- **Stay keyboard-only:** search a champion, press `Enter` to continue the round, and use `Tab` to move through ranked insight rows.
+> Draft Training Mode is available in the Tauri `v4.6.0` fallback app, not in the native app.
 
 ## 🛡️ Core Features (Inherited from DraftGap)
 
 DraftGap+ keeps all the excellent features that make the original tool great:
 
 - **Unopinionated Suggestions:** Recommendations are based purely on statistics (meta, matchups, and duos), not subjective opinions.
-- **Live Sync:** Integrates directly with the League of Legends client to automatically detect your lobby, roles, and bans.
+- **Live Sync:** Integrates directly with the League of Legends client to automatically detect your lobby, roles, and bans. The native app reads League data only and never sends picks or actions to the client.
 - **Matchup Analysis:** Suggests champions based on how well they perform against the specific enemies you are facing.
 - **Ally Synergy:** Accounts for how well a champion pairs with your existing teammates.
 
-## 📥 Installation
+The native Windows app also includes a notification-area tray icon, optional auto-minimize during games, Start with Windows registration, League client integration toggle, favorite import, build-site links (LoLTheory default) and a local one-match diagnostic mode described in [`native/README.md`](native/README.md).
 
-1.  Go to the **Releases** tab on this repository.
-2.  Download the latest **.msi** installer.
-3.  Run the installer (Windows may ask for permission as this is a custom build).
-4.  Open the app and start your League of Legends client.
+## ⌨️ Keyboard shortcuts (native)
+
+- `Ctrl+,` / `F10` — Settings / options menu
+- `Ctrl+F` / `Ctrl+K` — Search champions
+- `Ctrl+1–5` / `Ctrl+0` — Top through Support / All roles
+- `←` `→` or `H` `L` — Switch ally / opponent outside search
+- `↑` `↓` or `K` `J` — Highlight a recommendation
+- `Enter` — Highlight first, then pick or preview live
+- `Ctrl+Enter` — Preview (or right-click a row)
+- `B` / `F` on a card — Build / champion report
+- `R` / `Delete` / `Backspace` — Remove hovered manual pick
+- `Ctrl+D` — Toggle highlighted favorite
+- `Ctrl+Shift+R` — Reset manual draft
+- `F1` — Keyboard shortcuts panel
+- `Esc` — Clear search or go back
+
+## 💬 Support and links
+
+- **FAQ** — in-app three-dot menu.
+- **Contact** — [vigovlugt+draftgap@gmail.com](mailto:vigovlugt+draftgap@gmail.com)
+- **LeagueOfItems** — [leagueofitems.com](https://leagueofitems.com)
+- **Donate** — [buymeacoffee.com/vigovlugt](https://www.buymeacoffee.com/vigovlugt)
+- **Original DraftGap** — [github.com/vigovlugt/draftgap](https://github.com/vigovlugt/draftgap)
+- **Native details, settings, diagnostics and visual baselines** — [`native/README.md`](native/README.md)
+- **Native asset attribution** — [`native/assets/README.md`](native/assets/README.md) and [`native/FONT-LICENSE.txt`](native/FONT-LICENSE.txt)
+
+## 📁 Repository layout
+
+- `native/` — primary Rust/Slint Windows desktop app (Cargo project, assets, tests).
+- `apps/native/` — historical native notes and validation records.
+- `apps/frontend/` and `packages/core/` — the Tauri `v4.6.0` / `bb7426c8` behavior reference and shared TypeScript scoring, preserved read-only until parity acceptance.
+- `apps/dataset/` — Riot/Lolalytics dataset generator for `current-patch` and `30-days`.
 
 ## 📜 Changelog
+
+Native uses its own version line starting at `v1.0.0-dev.1` → `v1.0.0`. Tauri remains at `v4.6.0`; the entries below are historical.
 
 - **v4.6.0** – 2026-12-27
   - The Windows app now checks for updates automatically at startup.

@@ -4,7 +4,9 @@ From `native/`, run `cargo test --locked --test scoring_parity` for the self-con
 
 `reference.json` contains two input slices (`patch`, `days`) and two sets of expected cases (`small`, `full`). Teams are in top, jungle, middle, bottom, support order. Rows are `[championKey, role, tier, metrics]` in reference order. Metrics are probabilities `[overall, champions, matchups, duos]`. Scaling is the five ally time buckets, omitted from comparison for an empty team. Cases include both sides of the full draft, all five risk levels, base winrates disabled and a lower games cutoff. This tests scoring, not view filters, role prediction or UI rounding.
 
-## Reproduce the reference while the TypeScript source is available
+## Optional: regenerate the reference against the pinned `v4.6.0` / `bb7426c8` checkout
+
+`tests/reference.cjs` is a pinned-checkout regeneration script, **not** a runtime or build dependency of the native app. It requires Node, the pnpm workspace dependencies, and the unchanged `v4.6.0` frontend and core at `bb7426c8`. Normal native builds and tests do not run or import it, and need no Node, pnpm, Tauri or frontend files. Only run it when deliberately regenerating the reference against that pinned checkout.
 
 Use the workspace dependencies and the unchanged v4.6.0 frontend and core. Run `node tests/reference.cjs` from `native/` with the exact input files above and no existing `target/reference.json`. The script runs TypeScript analysis, suggestions, scaling and the frontend's private tier implementation; it creates **only** a candidate `target/reference.json` and refuses to overwrite it. Compare using `git --no-pager diff --no-index --ignore-space-at-eol tests/reference.json target/reference.json`. Never derive expectations from Rust or replace them to resolve a mismatch.
 

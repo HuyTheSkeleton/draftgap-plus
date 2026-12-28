@@ -4,7 +4,7 @@ This standalone Rust/Slint preview is separate from the Tauri app. It supports m
 
 ## Optional one-match diagnostic (Windows)
 
-Exit any existing native instance first (including the tray), then run `target\phase2\release\draftgap-native.exe --record-draft` from `native/` in PowerShell. A second launch only restores the first instance. Normal launches do not record. The flag adds no League requests and never changes League settings or draft actions.
+Exit any existing native instance first (including the tray), then run `target\release\draftgap-native.exe --record-draft` from `native/` in PowerShell. A second launch only restores the first instance. Normal launches do not record. The flag adds no League requests and never changes League settings or draft actions.
 
 Look in `%LOCALAPPDATA%\DraftGapPlus\diagnostics\draft-*.log`. Each run creates a new local file with elapsed seconds, connection phases, aggregate lock/ban/hover and displayed row counts, and flags for local lock, order changes, redistributed picks, manual view and automatic minimization. Redistribution is a hint, not proof of a trade. `app_minimized` reflects the app's auto-minimize flag, not an independent measurement of window visibility. The log excludes player and champion identifiers, credentials, raw sessions and screenshots. Recording ends on the first lobby or draft after an observed game, after two hours, or on exit. Logs stay local until deleted; remove the file after reviewing it.
 
@@ -48,7 +48,7 @@ cargo test --manifest-path native/Cargo.toml --all-targets
 cargo run --manifest-path native/Cargo.toml --release
 ```
 
-The first build downloads dependencies from crates.io. Include the generated `native/Cargo.lock` in version control after the first successful build. The release executable is `native/target/release/draftgap-native.exe`.
+The first build downloads dependencies from crates.io. Include the generated `native/Cargo.lock` in version control after the first successful build. The release executable is `native/target/release/draftgap-native.exe`. The native app has no Node, pnpm, Tauri or frontend build dependency; its fonts, tray icon and role assets are under `native/`.
 
 ## Role corrections and champion analysis
 
@@ -80,15 +80,15 @@ Select an empty `PICK` card to filter by role. Click a locked champion or its ro
 
 The header gear opens Settings. Use the three-dot menu to select the build site, open the FAQ, contact the author, visit LeagueOfItems or Donate, or view keyboard shortcuts (`F1`). `Esc` dismisses the menu. The update date refers to the current patch dataset, not the application.
 
-Slint embeds Oswald and Open Sans from `apps/frontend/public/fonts/` at build time. Neither font needs to be installed on Windows. Include `native/FONT-LICENSE.txt` with distributed executables.
+Slint embeds Oswald and Open Sans from `native/assets/fonts/` at build time. Neither font needs to be installed on Windows. Include `native/FONT-LICENSE.txt` with distributed executables. The tray icon is embedded from `native/assets/icons/32x32.png`; see `native/assets/README.md` for provenance.
 
 ## Visual baseline (offline)
 
 From `native/`, put v5 `current-patch.json` and `30-days.json` in `target/`. Optional `champion.json`, sprite sheets and `<champion id>.jpg` splash files go alongside them. Use the same assets for each comparison. No League connection is required.
 
 ```sh
-DRAFTGAP_VISUAL_DIR=target/visual/review-01 cargo test --locked --offline --release --target-dir target/phase2 --bin draftgap-native visual_baseline -- --ignored --nocapture
-cargo test --locked --offline --release --target-dir target/phase2 --bin draftgap-native search_refresh -- --ignored --nocapture
+DRAFTGAP_VISUAL_DIR=target/visual/review-01 cargo test --locked --offline --release --bin draftgap-native visual_baseline -- --ignored --nocapture
+cargo test --locked --offline --release --bin draftgap-native search_refresh -- --ignored --nocapture
 ```
 
 Use `sh` and a fresh `DRAFTGAP_VISUAL_DIR` for each run. The first test writes `<width>x<height>/*.png` at 1× scale and refuses to overwrite existing captures. Include scrolled sorts, base-off and post-game views, the 35+ minute breakdown and full champion report in the review. Compare empty, Mid search, Ahri, Ahri vs Zed, options, analysis, settings, full draft (Garen/Lee Sin/Ahri/Ashe/Thresh vs Darius/Vi/Zed/Jinx/Leona), synthetic live hover and unavailable states. Missing optional art is not a rendering regression.

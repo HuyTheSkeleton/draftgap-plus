@@ -973,20 +973,26 @@ impl Board {
                 };
                 add(
                     label,
-                    base.rate.to_string(),
+                    format!("{:.1}%", base.winrate * 100.),
                     if base.winrate >= 0.5 { 1 } else { -1 },
                 );
             }
         }
         if row.games_value >= 75000.0 || row.games_value <= 10000.0 {
             let popular = row.games_value >= 75000.0;
+            let mut games = row.games.to_string();
+            let mut end = games.len();
+            while end > 3 {
+                end -= 3;
+                games.insert(end, ',');
+            }
             add(
                 if popular {
                     "Popular pick"
                 } else {
                     "Unpopular pick"
                 },
-                format!("{} games", row.games),
+                format!("{games} games"),
                 if popular { 1 } else { -1 },
             );
         }
@@ -3011,6 +3017,40 @@ mod tests {
         assert_eq!(board.order[0].position(4), 1);
         assert!(w.get_rows().iter().any(|r| r.slot == 2 && r.key == "103"));
         assert!(w.get_rows().iter().all(|r| r.slot != 4 && r.key != "111"));
+    }
+
+    #[test]
+    fn hover_numbers_use_compact_precision_without_rounding_thresholds() {
+        let mut board = Board::default();
+        let report = ui::Report {
+            metrics: model(vec![metric("Base strength", 0.5098, true)]),
+            ..Default::default()
+        };
+        let row = |games: u32| Row {
+            games: games.to_string().into(),
+            games_value: games as f32,
+            ..Default::default()
+        };
+        let hints = board.hover_hints(&row(75_000), &report);
+        let strength = hints.row_data(0).unwrap();
+        assert_eq!(strength.title, "Average overall");
+        assert_eq!(strength.message, "51.0%");
+        assert_eq!(report.metrics.row_data(0).unwrap().rate, "50.98%");
+        assert_eq!(hints.row_data(1).unwrap().message, "75,000 games");
+
+        board.prefs.scoring.ignore_champion_winrates = true;
+        for (games, expected) in [
+            (999, "999 games"),
+            (10_000, "10,000 games"),
+            (1_234_567, "1,234,567 games"),
+        ] {
+            let hints = board.hover_hints(&row(games), &report);
+            assert_eq!(hints.row_count(), 1);
+            assert_eq!(hints.row_data(0).unwrap().message, expected);
+        }
+        for games in [10_001, 74_999] {
+            assert_eq!(board.hover_hints(&row(games), &report).row_count(), 0);
+        }
     }
 
     #[test]

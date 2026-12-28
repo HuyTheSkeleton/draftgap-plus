@@ -1368,6 +1368,20 @@ impl Board {
                 })
             })
             .collect();
+        // Stable column sorts retain the default placement and rank for ties.
+        let playable_first =
+            pickable.is_some() && self.prefs.unavailable == settings::Unavailable::Bottom;
+        let banned_last = self.prefs.ban_placement == settings::Unavailable::Bottom;
+        let favorites_first = i == 0 && self.prefs.favorites_first;
+        if playable_first || banned_last || favorites_first {
+            rows.sort_by_key(|row| {
+                (
+                    playable_first && row.unavailable,
+                    banned_last && row.banned,
+                    favorites_first && !row.favorite,
+                )
+            });
+        }
         let sort_column = w.get_sort_column();
         let sort_descending = w.get_sort_descending();
         if sort_column >= 0 {
@@ -1408,20 +1422,6 @@ impl Board {
                     order
                 }
             });
-        } else {
-            let playable_first =
-                pickable.is_some() && self.prefs.unavailable == settings::Unavailable::Bottom;
-            let banned_last = self.prefs.ban_placement == settings::Unavailable::Bottom;
-            let favorites_first = i == 0 && self.prefs.favorites_first;
-            if playable_first || banned_last || favorites_first {
-                rows.sort_by_key(|row| {
-                    (
-                        playable_first && row.unavailable,
-                        banned_last && row.banned,
-                        favorites_first && !row.favorite,
-                    )
-                });
-            }
         }
         w.set_hint_index(-1);
         w.set_hover_note(SharedString::new());
@@ -2318,6 +2318,22 @@ mod tests {
         assert!(!w.get_filters_open() && !w.get_pool_only());
         click(196., 210.);
         assert!(w.get_pool_only());
+        for (x, column, first_descending) in [(235., 1, false), (730., 8, true)] {
+            for descending in [first_descending, !first_descending] {
+                click(x, 210.);
+                assert_eq!(w.get_sort_column(), column);
+                assert_eq!(w.get_sort_descending(), descending);
+            }
+            click(x, 210.);
+            assert_eq!(w.get_sort_column(), -1);
+        }
+        click(235., 210.);
+        click(730., 210.);
+        assert_eq!(w.get_sort_column(), 8);
+        assert!(w.get_sort_descending());
+        click(235., 210.);
+        assert_eq!(w.get_sort_column(), 1);
+        assert!(!w.get_sort_descending());
         click(440., 210.);
         assert_eq!(w.get_sort_column(), 0);
         assert!(!w.get_sort_descending());
@@ -3095,7 +3111,68 @@ mod tests {
         board.render(&w);
         assert_eq!(&ranked()[..expected.len()], expected.as_slice());
         assert_eq!(ranked()[expected.len()], *first);
+
+        // Make rank, favorites and availability disagree within a single role.
+        let favorite = original
+            .iter()
+            .rev()
+            .find(|r| r.1 == first.1 && r.0 != playable.0)
+            .unwrap();
+        board.prefs.toggle(&favorite.0, favorite.1 as usize);
+        if let Some(Event::Draft { bans, .. }) = &mut board.event {
+            bans.push(first.0.to_string());
+        }
+        board.prefs.ban_placement = settings::Unavailable::Bottom;
+        let mut placed = original.clone();
+        placed.sort_by_key(|r| {
+            (
+                r.0 != playable.0,
+                r.0 == first.0,
+                r != first && r != favorite,
+            )
+        });
+        board.render(&w);
+        assert_eq!(ranked(), placed);
+        w.set_sort_column(1);
+        for descending in [false, true] {
+            w.set_sort_descending(descending);
+            board.render(&w);
+            let mut by_role = placed.clone();
+            by_role.sort_by_key(|r| if descending { -r.1 } else { r.1 });
+            assert_eq!(ranked(), by_role);
+        }
+        w.set_sort_column(8);
+        board.render(&w);
+        assert_eq!(ranked()[0].2, first.2);
+        w.set_sort_column(-1);
+        board.render(&w);
+        assert_eq!(ranked(), placed);
+
+        w.set_sort_column(1);
+        w.set_pool_only(true);
+        board.render(&w);
+        assert_eq!(ranked(), [favorite.clone(), first.clone()]);
+        board.prefs.ban_placement = settings::Unavailable::Hidden;
+        board.render(&w);
+        assert_eq!(ranked(), [favorite.clone()]);
+        board.prefs.unavailable = settings::Unavailable::Hidden;
+        board.render(&w);
+        assert!(ranked().is_empty());
         w.set_opponent(true);
+        board.render(&w);
+        let mut opponents = original.clone();
+        opponents.retain(|r| r.0 != first.0);
+        opponents.sort_by_key(|r| -r.1);
+        assert_eq!(ranked(), opponents);
+        w.set_query("Ahri".into());
+        board.render(&w);
+        opponents.retain(|r| r.0 == "103");
+        assert!(!opponents.is_empty());
+        assert_eq!(ranked(), opponents);
+        w.set_query(SharedString::new());
+        w.set_pool_only(false);
+        w.set_sort_column(-1);
+        board.prefs.ban_placement = settings::Unavailable::InPlace;
         board.render(&w);
         assert_eq!(ranked(), original);
         assert!(w.get_rows().iter().all(|row| !row.unavailable));

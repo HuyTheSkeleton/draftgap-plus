@@ -861,8 +861,14 @@ slint::slint! {
             root.category = index; root.refresh();
         }
         function sort-by(column: int) {
-            if root.sort-column == column { root.sort-descending = !root.sort-descending; }
-            else { root.sort-column = column; root.sort-descending = column >= 3; }
+            if root.sort-column != column {
+                root.sort-column = column;
+                root.sort-descending = column >= 3;
+            } else if root.sort-descending == (column >= 3) {
+                root.sort-descending = !root.sort-descending;
+            } else {
+                root.sort-column = -1;
+            }
             root.refresh();
         }
         function show-preview(row: Row) {

@@ -37,6 +37,8 @@ slint::slint! {
     export struct RoleProb { slot: int, label: string }
     export struct Pick { hint-role: int, slot: int, key: string, name: string, role: string, icon: Portrait, art: image, hovering: bool, pinned: bool, roles: [RoleProb] }
     export struct Insight { title: string, message: string, direction: int }
+    export struct HoverPair { name: string, icon: Portrait, effect: string }
+    export struct HoverHint { title: string, message: string, direction: int, pairs: [HoverPair] }
     export struct PairMark { name: string, icon: Portrait, effect: string, exact: string, direction: int, value: float }
     export struct ScalePoint { valid: bool, fraction: float, label: string }
     export struct Row { key: string, slot: int, pick: Pick, tier: string, games: string, games_value: float, delta: string, delta_value: float, rate: string, winrate: float, positive: bool, favorite: bool, unavailable: bool, banned: bool, champions: string, champions_wr: float, matchups: string, matchups_wr: float, duos: string, duos_wr: float, duo: PairMark, matchup: PairMark }
@@ -726,12 +728,12 @@ slint::slint! {
         preferred-width: 1220px; preferred-height: 790px; min-width: 980px; min-height: 635px;
         in property <[Row]> rows;
         in-out property <string> hover-note;
-        callback load-hints(bool, Row) -> [Insight];
+        callback load-hints(bool, Row) -> [HoverHint];
         in-out property <int> hint-index: -1;
         out property <bool> waiting-for-movement;
         property <length> hint-x: -1px;
         property <length> hint-y: -1px;
-        property <[Insight]> hints;
+        property <[HoverHint]> hints;
         public function suppress-hints() {
             root.hint-index = -1; root.waiting-for-movement = true; root.hover-note = "";
         }
@@ -1488,16 +1490,26 @@ slint::slint! {
             }
         }
         if root.hint-index >= 0 && root.hint-index < root.rows.length && root.hints.length > 0 && !root.analysis && !root.settings-open && !root.card-menu && !root.filters-open && !root.report-open && !root.reading-open && !root.options-open && !root.shortcuts-open && !root.faq-open : Rectangle {
-            width: 394px; height: 50px + root.hints.length * 48px;
+            width: 394px; height: 50px + root.hints.length * 56px;
             x: root.hint-x + self.width + 22px < root.width ? root.hint-x + 14px : root.hint-x - self.width - 14px;
             y: clamp(root.hint-y - 20px, 6px, root.height - self.height - 6px);
             background: #141414fa; border-radius: 8px; border-width: 1px; border-color: Theme.border;
             VerticalLayout { padding: 12px;
                 Label { height: 26px; text: root.rows[root.hint-index].pick.name.to-uppercase() + " · " + root.rows[root.hint-index].pick.role; font-weight: 700; }
                 for hint in root.hints : VerticalLayout {
-                    height: 48px;
-                    Label { text: hint.title; color: hint.direction > 0 ? Theme.gain : Theme.loss; }
-                    Label { text: hint.message; font-family: Theme.body; font-size: 13px; wrap: word-wrap; }
+                    height: 56px;
+                    Label { height: 22px; text: hint.title; color: hint.direction > 0 ? Theme.gain : Theme.loss; }
+                    if hint.pairs.length == 0 : Label { text: hint.message; font-family: Theme.body; font-size: 13px; }
+                    if hint.pairs.length > 0 : Rectangle {
+                        for pair[index] in hint.pairs : HorizontalLayout {
+                            x: index * 124px; width: 120px; height: 30px; spacing: 5px;
+                            if pair.icon.w > 0 : Avatar { width: 28px; height: 28px; icon: pair.icon; }
+                            VerticalLayout {
+                                Label { text: pair.name; font-family: Theme.body; font-size: 12px; }
+                                Label { text: pair.effect; font-size: 13px; color: hint.direction > 0 ? Theme.gain : Theme.loss; }
+                            }
+                        }
+                    }
                 }
             }
         }

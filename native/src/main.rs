@@ -947,15 +947,19 @@ impl Board {
                 .into(),
         }
     }
-    fn hints(&self, enemy: bool, row: &Row) -> ModelRc<ui::Insight> {
-        use slint::Model;
+    fn hints(&self, enemy: bool, row: &Row) -> ModelRc<ui::HoverHint> {
         let report = self.report(enemy, &row.pick, enemy, &row.pick);
+        self.hover_hints(row, &report)
+    }
+    fn hover_hints(&self, row: &Row, report: &ui::Report) -> ModelRc<ui::HoverHint> {
+        use slint::Model;
         let mut hints = vec![];
         let mut add = |title: &str, message: String, direction| {
-            hints.push(ui::Insight {
+            hints.push(ui::HoverHint {
                 title: title.into(),
                 message: message.into(),
                 direction,
+                ..Default::default()
             })
         };
         if !self.prefs.scoring.ignore_champion_winrates {
@@ -1003,23 +1007,27 @@ impl Board {
                             }
                     })
                     .collect();
+                if pairs.is_empty() {
+                    continue;
+                }
                 if sign < 0 {
-                    pairs.reverse();
+                    pairs.sort_by(|a, b| a.impact.winrate.total_cmp(&b.impact.winrate));
                 }
-                let names = pairs
-                    .iter()
+                let pairs = pairs
+                    .into_iter()
                     .take(3)
-                    .map(|line| {
-                        format!(
-                            "{} {:+.1}%",
-                            line.second.name,
-                            (line.impact.winrate - 0.5) * 100.
-                        )
+                    .map(|line| ui::HoverPair {
+                        name: line.second.name,
+                        icon: line.second.icon,
+                        effect: format!("{:+.1}%", (line.impact.winrate - 0.5) * 100.).into(),
                     })
-                    .collect::<Vec<_>>();
-                if !names.is_empty() {
-                    add(label, names.join(" · "), sign);
-                }
+                    .collect();
+                hints.push(ui::HoverHint {
+                    title: label.into(),
+                    direction: sign,
+                    pairs: model(pairs),
+                    ..Default::default()
+                });
             }
         }
         hints.sort_by_key(|h| -h.direction);
@@ -2989,6 +2997,55 @@ mod tests {
     }
 
     #[test]
+    fn hover_pairs_keep_portraits_and_signed_effects_together() {
+        let line = |name: &str, relation: &str, rate, width| Detail {
+            second: Pick {
+                name: name.into(),
+                icon: ui::Portrait {
+                    w: width,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            relation: relation.into(),
+            impact: metric("", rate, false),
+            ..Default::default()
+        };
+        let report = ui::Report {
+            lines: model(vec![
+                line("Ahri", "vs", 0.505, 48),
+                line("Zed", "vs", 0.49, 48),
+                line("Vi", "vs", 0.48, 48),
+                line("Lee Sin", "vs", 0.48, 0),
+                line("Leona", "vs", 0.46, 48),
+                line("Miss Fortune", "+", 0.51, 0),
+            ]),
+            ..Default::default()
+        };
+        let row = Row {
+            games_value: 25000.,
+            ..Default::default()
+        };
+        let hints = Board::default().hover_hints(&row, &report);
+        assert_eq!(hints.row_count(), 2);
+        let strong = hints.row_data(0).unwrap();
+        assert_eq!(strong.title, "Strong with");
+        let ally = strong.pairs.row_data(0).unwrap();
+        assert_eq!(ally.name, "Miss Fortune");
+        assert_eq!(ally.effect, "+1.0%");
+        let weak = hints.row_data(1).unwrap();
+        assert_eq!(weak.title, "Weak against");
+        let pairs: Vec<_> = weak.pairs.iter().collect();
+        assert_eq!(pairs.len(), 3);
+        assert_eq!(pairs[0].name, "Leona");
+        assert_eq!(pairs[0].effect, "-4.0%");
+        assert_eq!(pairs[1].name, "Vi");
+        assert_eq!(pairs[1].icon.w, 48);
+        assert_eq!(pairs[2].name, "Lee Sin");
+        assert_eq!(pairs[2].icon.w, 0);
+    }
+
+    #[test]
     #[ignore = "requires published datasets in native/target"]
     fn linked_reports_keep_the_preview_and_draft_focus() {
         use slint::platform::{Key, WindowEvent};
@@ -3268,7 +3325,7 @@ mod tests {
 
                 // Resolve bindings first, then capture and benchmark only the settled frame.
                 draw();
-                if name == "hover" {
+                if name == "hover" || name == "hover-pairs" {
                     w.window()
                         .dispatch_event(platform::WindowEvent::PointerMoved {
                             position: slint::LogicalPosition::new(width as f32 / 2., 260.),
@@ -3289,7 +3346,7 @@ mod tests {
                     eprintln!("{name} 1220x790 median full redraw: {:?}", times[3]);
                 }
                 let rgb: Vec<_> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
-                if name == "hover" {
+                if name == "hover" || name == "hover-pairs" {
                     w.window()
                         .dispatch_event(platform::WindowEvent::PointerExited);
                 }
@@ -3323,6 +3380,18 @@ mod tests {
         let reports = Rc::new(RefCell::new(board));
         setup_reports(&w, &reports);
         capture("hover");
+        let rows = w.get_rows();
+        let paired = rows
+            .iter()
+            .find(|row| row.duo.direction != 0 || row.matchup.direction != 0)
+            .expect("fixture should include a strong or weak interaction");
+        assert!(w
+            .invoke_load_hints(false, paired.clone())
+            .iter()
+            .any(|hint| hint.pairs.row_count() > 0));
+        w.set_rows(model(vec![paired]));
+        capture("hover-pairs");
+        w.set_rows(rows);
         let candidate = w.get_rows().row_data(0).unwrap();
         w.invoke_inspect(false, candidate.pick, true);
         capture("champion-dialog");

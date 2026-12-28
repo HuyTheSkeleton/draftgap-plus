@@ -1031,8 +1031,10 @@ slint::slint! {
                 root.refresh();
                 return accept;
             }
-            if root.draft-search-focused && !event.modifiers.control && !root.analysis && !root.settings-open
+            if root.draft-search-focused && !event.modifiers.control && !event.modifiers.shift && !root.analysis && !root.settings-open && root.ready
                 && (event.text == Key.UpArrow || event.text == Key.DownArrow || event.text == Key.Return) {
+                // Entering from search must not activate a previously focused row.
+                root.selected-row = -1;
                 return root.navigate(event);
             }
             if !event.modifiers.control || event.repeat { return reject; }

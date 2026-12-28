@@ -2407,11 +2407,18 @@ mod tests {
         platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
         let w = DraftWindow::new().unwrap();
         w.set_ready(true);
-        w.set_rows(model(vec![Row {
-            key: "103".into(),
-            slot: 2,
-            ..Default::default()
-        }]));
+        w.set_rows(model(vec![
+            Row {
+                key: "103".into(),
+                slot: 2,
+                ..Default::default()
+            },
+            Row {
+                key: "238".into(),
+                slot: 2,
+                ..Default::default()
+            },
+        ]));
         let assignments = Rc::new(Cell::new(0));
         let count = assignments.clone();
         w.on_assign(move |key, role| {
@@ -2506,9 +2513,22 @@ mod tests {
         assert!(!w.get_settings_open());
         press("k".into());
         assert_eq!(w.get_query(), "k");
-        press(Key::Return.into());
+        press(Key::UpArrow.into());
         assert_eq!(w.get_selected_row(), 0);
-        assert_eq!(assignments.get(), 0);
+        press("j".into());
+        press(Key::DownArrow.into());
+        assert_eq!(w.get_selected_row(), 1);
+        press("k".into());
+        assert_eq!(w.get_selected_row(), 0);
+        for entry in [Key::DownArrow, Key::UpArrow, Key::Return] {
+            press(Key::DownArrow.into());
+            assert_eq!(w.get_selected_row(), 1);
+            ctrl("f".into());
+            assert!(w.get_draft_search_focused());
+            press(entry.into());
+            assert_eq!(w.get_selected_row(), 0);
+            assert_eq!(assignments.get(), 0);
+        }
         press(Key::Return.into());
         assert_eq!(assignments.get(), 1);
         let starred = Rc::new(Cell::new(None));

@@ -117,6 +117,8 @@ struct Board {
     data: Option<Data>,
     search_names: HashMap<String, String>,
     manual: [Team; 2],
+    // Empty-card hints belong to display positions, never scoring slots.
+    manual_hints: [[Option<usize>; 5]; 2],
     order: [PickOrder; 2],
     live_order: [PickOrder; 2],
     unlocked: HashSet<String>,
@@ -206,6 +208,27 @@ fn metric(title: &str, rate: f64, absolute: bool) -> Metric {
     }
 }
 impl Board {
+    fn toggle_hint(&mut self, w: &DraftWindow, side: usize, position: usize, role: usize) {
+        if w.get_live()
+            || position >= 5
+            || role >= 5
+            || self.manual[side][self.order[side].0[position]].is_some()
+        {
+            return;
+        }
+        let hint = &mut self.manual_hints[side][position];
+        *hint = (*hint != Some(role)).then_some(role);
+        self.sidebars(w);
+    }
+
+    fn clear_role_hint(&mut self, side: usize, role: usize) {
+        for hint in &mut self.manual_hints[side] {
+            if *hint == Some(role) {
+                *hint = None;
+            }
+        }
+    }
+
     fn move_slot(&mut self, w: &DraftWindow, side: usize, source: usize, target: usize) {
         if source >= 5 || target >= 5 {
             return;
@@ -234,12 +257,15 @@ impl Board {
             if source == target {
                 if !self.unlocked.remove(key) {
                     self.unlocked.insert(key.clone());
+                } else {
+                    self.clear_role_hint(side, target);
                 }
             } else {
                 self.unlocked.remove(key);
                 if let Some(displaced) = &self.manual[side][target] {
                     self.unlocked.insert(displaced.clone());
                 }
+                self.clear_role_hint(side, target);
                 self.swap_roles(side, source, target);
             }
         }
@@ -283,6 +309,8 @@ impl Board {
         {
             return;
         }
+        self.manual_hints[i][position] = None;
+        self.clear_role_hint(i, slot as usize);
         let old_position = self.order[i].position(slot as usize);
         self.order[i].0.swap(position, old_position);
         self.manual[i][slot as usize] = Some(key.to_string());
@@ -314,13 +342,14 @@ impl Board {
             return;
         }
         let side = enemy as usize;
-        if let Some(key) = self.manual[side][role].take() {
-            self.unlocked.remove(&key);
-        }
+        let Some(key) = self.manual[side].get_mut(role).and_then(Option::take) else {
+            return;
+        };
+        self.unlocked.remove(&key);
         clear_filters(w);
         w.set_opponent(enemy);
         w.set_manual_opponent(enemy);
-        w.set_manual_position(self.order[side].position(role) as i32);
+        w.set_manual_position(-1);
         self.render(w);
     }
     fn reset(&mut self, w: &DraftWindow, team: Option<usize>) {
@@ -335,6 +364,7 @@ impl Board {
                 self.unlocked.remove(key);
             }
             self.manual[side] = Team::default();
+            self.manual_hints[side] = [None; 5];
             self.order[side] = PickOrder::default();
         }
         clear_filters(w);
@@ -989,6 +1019,7 @@ impl Board {
             key: key.unwrap_or_default().into(),
             pinned: false,
             unknown_role: false,
+            hint_role: -1,
             name: champ.map_or(key.unwrap_or_default(), |c| &c.name).into(),
             role: ROLES[slot].into(),
             slot: slot as i32,
@@ -1014,6 +1045,9 @@ impl Board {
                             let source = live.slots[i][pos];
                             pick.unknown_role = self.teams[i][slot].is_none()
                                 && (!fixed[i][source] || source != slot);
+                        } else if key.is_none() {
+                            pick.hint_role = self.manual_hints[i][self.order[i].position(slot)]
+                                .map_or(-1, |role| role as i32);
                         }
                         if let Some(k) = key {
                             if let Some(champ) =
@@ -1774,6 +1808,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_move_role(move |slot| state.borrow_mut().move_role(&weak.unwrap(), slot));
     let state = board.clone();
     let weak = window.as_weak();
+    window.on_hint_role(move |enemy, position, role| {
+        state.borrow_mut().toggle_hint(
+            &weak.unwrap(),
+            enemy as usize,
+            position as usize,
+            role as usize,
+        );
+    });
+    let state = board.clone();
+    let weak = window.as_weak();
     window.on_lock_role(move |enemy, slot, target| {
         state.borrow_mut().move_slot(
             &weak.unwrap(),
@@ -1969,6 +2013,105 @@ mod tests {
         let repaints = [16, 16, 16, 16, 500, 1_000, 5_000].map(|ms| frame(ms).is_some());
         assert!(!w.window().has_active_animations());
         assert_eq!(&repaints[3..], &[false; 4], "{repaints:?}");
+    }
+
+    #[test]
+    fn empty_menu_hints_follow_positions_and_removal_selects_first_vacancy() {
+        use slint::platform::WindowEvent;
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.set_ready(true);
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(980, 635));
+        let board = Rc::new(RefCell::new(Board::default()));
+        let state = board.clone();
+        let weak = w.as_weak();
+        w.on_hint_role(move |enemy, position, role| {
+            state.borrow_mut().toggle_hint(
+                &weak.unwrap(),
+                enemy as usize,
+                position as usize,
+                role as usize,
+            )
+        });
+        let state = board.clone();
+        let weak = w.as_weak();
+        w.on_remove(move |enemy, role| {
+            state
+                .borrow_mut()
+                .remove(&weak.unwrap(), enemy, role as usize)
+        });
+        let click = |x, y| click_at(&w, &screen, x, y);
+        let key = |text: &str| {
+            w.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+            w.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+        };
+        for side in 0..2 {
+            let enemy = side == 1;
+            let offset = if enemy { 817. } else { 0. };
+            let menu_x = if enemy { 700. } else { 280. };
+            board.borrow_mut().reset(&w, None);
+            w.set_manual_opponent(enemy);
+            w.set_opponent(enemy);
+            board.borrow_mut().assign(&w, "103", 2);
+            // Position 3 now points at Top, not the third role.
+            click(offset + 145., 384.);
+            assert!(w.get_card_menu());
+            for y in [418., 456., 494.] {
+                click(menu_x, y);
+                assert!(w.get_card_menu());
+            }
+            for shortcut in ["b", "f", "r"] {
+                key(shortcut);
+                assert!(w.get_card_menu());
+            }
+            assert!(!w.get_report_open());
+            click(menu_x, 551.);
+            assert!(!w.get_card_menu());
+            assert_eq!(board.borrow().manual_hints[side][2], Some(2));
+            assert_eq!(w.get_manual_position(), 1);
+            assert_eq!(w.get_filter(), -1);
+            assert!(board.borrow().unlocked.is_empty());
+            board.borrow_mut().toggle_hint(&w, side, 2, 2);
+            assert_eq!(board.borrow().manual_hints[side][2], None);
+            board.borrow_mut().toggle_hint(&w, side, 2, 4);
+            w.set_manual_position(2);
+            board.borrow_mut().assign(&w, "86", 0);
+            assert_eq!(board.borrow().manual_hints[side][2], None);
+            w.set_manual_position(4);
+            board.borrow_mut().assign(&w, "64", 1);
+            board.borrow_mut().move_slot(&w, side, 2, 1);
+            for action in ["menu", "cross", "r"] {
+                w.set_manual_position(3);
+                w.set_filter(3);
+                w.set_pool_only(true);
+                if action == "cross" {
+                    click(offset + 116., 570.);
+                } else {
+                    click(offset + 145., 570.);
+                    assert!(w.get_card_menu());
+                    if action == "menu" {
+                        click(menu_x, 466.);
+                    } else {
+                        key("r");
+                    }
+                }
+                assert!(!w.get_card_menu());
+                assert_eq!(w.get_manual_position(), 1, "side {side}, {action}");
+                assert_eq!(w.get_manual_opponent(), enemy);
+                assert!(!w.get_pool_only() && w.get_filter() == -1);
+                assert_eq!(board.borrow().manual[side][2], None);
+                assert_eq!(board.borrow().manual[side][1].as_deref(), Some("103"));
+                w.set_manual_position(4);
+                board.borrow_mut().assign(&w, "64", 2);
+            }
+            board.borrow_mut().toggle_hint(&w, side, 1, 4);
+            board.borrow_mut().reset(&w, Some(side));
+            assert_eq!(board.borrow().manual_hints[side], [None; 5]);
+        }
     }
 
     #[test]
@@ -2662,6 +2805,20 @@ mod tests {
         screen.set_size(PhysicalSize::new(980, 635));
         let mut board = Board::default();
         board.receive(&w, Message::Loaded(Ok(fixture_data())));
+        let snapshot = || {
+            (
+                w.get_ally_winrate(),
+                w.get_rows()
+                    .iter()
+                    .map(|r| (r.key, r.slot, r.tier, r.winrate))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let initial = snapshot();
+        board.toggle_hint(&w, 0, 2, 4);
+        board.render(&w);
+        assert_eq!(w.get_allies().row_data(2).unwrap().hint_role, 4);
+        assert_eq!(snapshot(), initial);
         let click = |x, y| click_at(&w, &screen, x, y);
         click(40., 315.);
         assert_eq!(w.get_manual_position(), 1);
@@ -2681,6 +2838,7 @@ mod tests {
             assert!(!w.get_pool_only());
             assert_eq!(w.get_ally_rate(), row.rate);
         }
+        assert_eq!(board.manual_hints[0][2], None);
         assert_eq!(w.get_manual_position(), 2);
         assert!(w.get_rows().iter().all(|r| !matches!(r.slot, 2 | 4)));
         let action = Rc::new(Cell::new(None));

@@ -35,7 +35,7 @@ slint::slint! {
 
     export struct Portrait { sheet: image, sx: int, sy: int, w: int, h: int }
     export struct RoleProb { slot: int, probability: float }
-    export struct Pick { unknown-role: bool, slot: int, key: string, name: string, role: string, icon: Portrait, art: image, hovering: bool, pinned: bool, roles: [RoleProb] }
+    export struct Pick { hint-role: int, unknown-role: bool, slot: int, key: string, name: string, role: string, icon: Portrait, art: image, hovering: bool, pinned: bool, roles: [RoleProb] }
     export struct Insight { title: string, message: string, direction: int }
     export struct PairMark { name: string, icon: Portrait, effect: string, exact: string, direction: int, value: float }
     export struct ScalePoint { valid: bool, fraction: float, label: string }
@@ -56,6 +56,8 @@ slint::slint! {
         overflow: elide;
     }
     component Chip inherits Rectangle {
+        in property <bool> enabled: true;
+        opacity: enabled ? 1 : 0.45;
         in property <string> caption;
         in property <bool> active;
         in property <color> accent: Theme.ally;
@@ -66,7 +68,7 @@ slint::slint! {
         animate background, border-color { duration: Theme.feedback; easing: ease-out; }
         border-width: 1px; border-color: active ? accent.with-alpha(0.6) : Theme.border;
         Label { text: root.caption; horizontal-alignment: center; font-size: Theme.small; color: root.active ? root.accent : Theme.text; }
-        hit := TouchArea { mouse-cursor: pointer; clicked => { root.press(); } }
+        hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.press(); } }
     }
     component SettingButton inherits FocusScope {
         in property <string> caption;
@@ -549,7 +551,7 @@ slint::slint! {
             animate background { duration: Theme.feedback; easing: ease-out; }
         }
         Label {
-            x: 8px; y: 4px; height: 34px; width: parent.width - (root.filled && !root.pick.hovering ? 38px : 16px);
+            x: 8px; y: 4px; height: 34px; width: parent.width - (more.visible ? 38px : 16px);
             text: root.filled ? root.pick.name.to-uppercase() : "PICK " + (root.slot + 1);
             font-size: parent.width < 190px ? 21px : 24px;
         }
@@ -593,9 +595,9 @@ slint::slint! {
             background: #141414e6; border-radius: 4px; press => { root.remove(); }
         }
         more := OptionsAction {
-            visible: root.filled && !root.pick.hovering;
+            visible: !root.live || (root.filled && !root.pick.hovering);
             x: parent.width - 29px; y: 5px; width: 26px; height: 30px;
-            active: true; accessible-label: root.pick.name + " options";
+            active: true; accessible-label: (root.filled ? root.pick.name : "Pick " + (root.slot + 1)) + " options";
             background: #141414aa; border-radius: 4px; press => { root.options(); }
         }
     }
@@ -841,6 +843,7 @@ slint::slint! {
         in property <bool> role-edits;
         callback move-role(int);
         callback lock_role(bool, int, int);
+        callback hint-role(bool, int, int);
         function inspect-pick(enemy: bool, key: string) {
             if !root.ready { return; }
             root.settings-open = false; root.analysis = true; root.opponent = enemy;
@@ -911,6 +914,7 @@ slint::slint! {
         property <bool> menu-enemy;
         property <int> menu-role;
         property <int> menu-position;
+        property <bool> menu-filled: root.menu-role >= 0 && root.menu-pick.key != "";
         property <Pick> menu-pick: root.menu-enemy ? root.enemies[max(0, root.menu-role)] : root.allies[max(0, root.menu-role)];
         function open-card-menu(enemy: bool, role: int, position: int) {
             root.restore-search = root.draft-search-focused;
@@ -966,7 +970,7 @@ slint::slint! {
             if event.modifiers.alt || event.modifiers.meta { return reject; }
             let role = root.card-menu ? root.menu-role : root.hovered-role;
             let enemy = root.card-menu ? root.menu-enemy : root.hovered-enemy;
-            if role >= 0 && !event.modifiers.control && !event.repeat && (root.card-menu ||
+            if role >= 0 && (!root.card-menu || root.menu-filled) && !event.modifiers.control && !event.repeat && (root.card-menu ||
                 (!root.draft-search-focused && !root.settings-open && !root.filters-open && !root.options-open && !root.shortcuts-open && !root.faq-open)) {
                 if event.text == "b" { root.card-menu = false; root.stats(enemy, role); return accept; }
                 if event.text == "f" { root.inspect(enemy, enemy ? root.enemies[role] : root.allies[role], false); root.card-menu = false; return accept; }
@@ -1577,18 +1581,22 @@ slint::slint! {
                 TouchArea {}
                 VerticalLayout { padding: 10px; spacing: 6px;
                     Label { height: 26px; font-size: 19px; font-weight: 600;
-                        text: root.menu-role < 0 ? (root.menu-enemy ? "Opponent team" : "Ally team") : root.menu-pick.name; }
+                        text: root.menu-role < 0 ? (root.menu-enemy ? "Opponent team" : "Ally team") : root.menu-filled ? root.menu-pick.name : "Pick " + (root.menu-position + 1); }
                     if root.menu-role < 0 : Chip { caption: "Reset team"; press => { root.card-menu = false; root.reset-team(root.menu-enemy); } }
-                    if root.menu-role >= 0 && !root.live : Chip { caption: "Reset pick    R"; press => { root.card-menu = false; root.remove(root.menu-enemy, root.menu-role); } }
-                    if root.menu-role >= 0 : Chip { caption: root.provider + "    B"; press => { root.card-menu = false; root.stats(root.menu-enemy, root.menu-role); } }
-                    if root.menu-role >= 0 : Chip { caption: "Analysis    F"; press => { root.inspect(root.menu-enemy, root.menu-pick, false); root.card-menu = false; } }
-                    if root.menu-role >= 0 : Label { height: 18px; color: Theme.muted; text: !root.live && root.menu-pick.pinned ? "Click locked role to unlock" : "Lock role"; }
+                    if root.menu-role >= 0 && !root.live : Chip { enabled: root.menu-filled; caption: "Reset pick    R"; press => { root.card-menu = false; root.remove(root.menu-enemy, root.menu-role); } }
+                    if root.menu-role >= 0 : Chip { enabled: root.menu-filled; caption: root.provider + "    B"; press => { root.card-menu = false; root.stats(root.menu-enemy, root.menu-role); } }
+                    if root.menu-role >= 0 : Chip { enabled: root.menu-filled; caption: "Analysis    F"; press => { root.inspect(root.menu-enemy, root.menu-pick, false); root.card-menu = false; } }
+                    if root.menu-role >= 0 : Label { height: 18px; color: Theme.muted; text: !root.menu-filled ? "Role hint" : !root.live && root.menu-pick.pinned ? "Click locked role to unlock" : "Lock role"; }
                     if root.menu-role >= 0 : HorizontalLayout { height: 32px;
                         for title[i] in ["Top", "Jungle", "Mid", "Bottom", "Support"] : FlatAction {
-                            accessible-label: title; active: root.menu-pick.pinned && root.menu-role == i;
+                            accessible-label: title; active: root.menu-filled ? root.menu-pick.pinned && root.menu-role == i : root.menu-pick.hint-role == i;
                             background: self.active ? Theme.ally.with-alpha(0.25) : self.hovered ? Theme.border : transparent;
                             RoleIcon { slot: i; width: 24px; height: 24px; opacity: parent.active || parent.hovered ? 1 : 0.65; }
-                            press => { root.card-menu = false; root.lock_role(root.menu-enemy, root.menu-role, i); }
+                            press => {
+                                root.card-menu = false;
+                                if root.menu-filled { root.lock_role(root.menu-enemy, root.menu-role, i); }
+                                else if !root.live { root.hint-role(root.menu-enemy, root.menu-position, i); }
+                            }
                         }
                     }
                 }

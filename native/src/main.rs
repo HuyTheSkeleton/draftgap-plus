@@ -76,6 +76,25 @@ struct Splash {
     image: Option<slint::Image>,
 }
 
+// A permutation keeps every scoring role addressable, even for empty cards.
+struct PickOrder([usize; 5]);
+
+impl Default for PickOrder {
+    fn default() -> Self {
+        Self([0, 1, 2, 3, 4])
+    }
+}
+
+impl PickOrder {
+    fn position(&self, role: usize) -> usize {
+        self.0.iter().position(|&r| r == role).unwrap()
+    }
+
+    fn first_empty(&self, team: &Team) -> Option<usize> {
+        self.0.iter().position(|&r| team[r].is_none())
+    }
+}
+
 #[derive(Default)]
 struct Board {
     scores: Option<CachedScores>,
@@ -83,6 +102,7 @@ struct Board {
     data: Option<Data>,
     search_names: HashMap<String, String>,
     manual: [Team; 2],
+    order: [PickOrder; 2],
     overrides: [Team; 2],
     event: Option<Event>,
     pickable: Option<HashSet<String>>,
@@ -183,28 +203,59 @@ impl Board {
             self.overrides[side][target] = Some(key);
         } else {
             self.manual[side].swap(source, target);
+            let order = &mut self.order[side];
+            let (a, b) = (order.position(source), order.position(target));
+            order.0.swap(a, b);
         }
         self.render(w);
     }
     fn assign(&mut self, w: &DraftWindow, key: &str, slot: i32) {
-        let i = w.get_opponent() as usize;
+        let i = w.get_manual_opponent() as usize;
+        let position = w.get_manual_position() as usize;
         if w.get_live()
+            || position >= 5
+            || self.manual[i][self.order[i].0[position]].is_some()
             || !(0..5).contains(&slot)
             || self.manual[i][slot as usize].is_some()
             || self.manual.iter().flatten().flatten().any(|k| k == key)
         {
             return;
         }
+        let old_position = self.order[i].position(slot as usize);
+        self.order[i].0.swap(position, old_position);
         self.manual[i][slot as usize] = Some(key.to_string());
         w.set_filter(-1);
         w.set_query(SharedString::new());
-        if self.manual[i].iter().all(Option::is_some) {
-            let other = 1 - i;
-            if self.manual[other].iter().any(Option::is_none) {
-                w.set_opponent(other == 1);
-            }
+        let side = if self.order[i].first_empty(&self.manual[i]).is_some() {
+            i
+        } else {
+            1 - i
+        };
+        if let Some(next) = self.order[side].first_empty(&self.manual[side]) {
+            w.set_manual_opponent(side == 1);
+            w.set_opponent(side == 1);
+            w.set_manual_position(next as i32);
+        } else {
+            w.set_manual_position(-1);
         }
         self.render(w);
+    }
+    fn remove(&mut self, w: &DraftWindow, enemy: bool, role: usize) {
+        if w.get_live() {
+            return;
+        }
+        let side = enemy as usize;
+        self.manual[side][role] = None;
+        clear_filters(w);
+        w.set_opponent(enemy);
+        w.set_manual_opponent(enemy);
+        w.set_manual_position(self.order[side].position(role) as i32);
+        self.render(w);
+    }
+    fn pick_build(&self, enemy: bool, role: usize, provider: &str) -> Option<String> {
+        let key = self.displayed[enemy as usize][role].as_ref()?;
+        let champ = self.data.as_ref()?.current.champions.get(key)?;
+        build_url(&champ.id, ROLES[role], provider).ok()
     }
     fn move_role(&mut self, w: &DraftWindow, target: i32) {
         let side = w.get_opponent() as usize;
@@ -729,6 +780,16 @@ impl Board {
                     .collect(),
             )
         };
+        let order = |i: usize| {
+            let roles = if w.get_live() {
+                PickOrder::default().0
+            } else {
+                self.order[i].0
+            };
+            model(roles.map(|r| r as i32).to_vec())
+        };
+        w.set_ally_order(order(0));
+        w.set_enemy_order(order(1));
         w.set_allies(side(0));
         w.set_enemies(side(1));
     }
@@ -797,6 +858,16 @@ impl Board {
                 bans.as_slice()
             }
             other => {
+                let side = w.get_manual_opponent() as usize;
+                let order = &self.order[side];
+                let team = &self.manual[side];
+                if order
+                    .0
+                    .get(w.get_manual_position() as usize)
+                    .is_none_or(|&r| team[r].is_some())
+                {
+                    w.set_manual_position(order.first_empty(team).map_or(-1, |p| p as i32));
+                }
                 self.teams = self.manual.clone();
                 self.displayed = self.teams.clone();
                 w.set_connection(
@@ -1047,6 +1118,9 @@ impl Board {
                 if w.get_live() != matches!(event, Event::Draft { .. }) {
                     self.overrides = Default::default();
                     clear_filters(w);
+                    if w.get_live() {
+                        w.set_opponent(w.get_manual_opponent());
+                    }
                 }
                 let only_hovers = matches!((&self.event,&event),
                     (Some(Event::Draft{allies:a,enemies:b,bans:c,fixed:d,..}),Event::Draft{allies,enemies,bans,fixed,..})
@@ -1326,20 +1400,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let state = board.clone();
     let weak = window.as_weak();
-    window.on_remove(move |enemy, slot| {
-        let w = weak.unwrap();
-        if w.get_live() {
-            return;
-        }
-        let mut board = state.borrow_mut();
-        board.manual[enemy as usize][slot as usize] = None;
-        w.set_focus_key(SharedString::new());
-        w.set_preview_key(SharedString::new());
-        w.set_analysis(false);
-        w.set_opponent(enemy);
-        w.set_query(SharedString::new());
-        w.set_filter(slot);
-        board.render(&w);
+    window.on_remove(move |enemy, role| {
+        state
+            .borrow_mut()
+            .remove(&weak.unwrap(), enemy, role as usize);
     });
     let state = board.clone();
     let weak = window.as_weak();
@@ -1350,25 +1414,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let mut board = state.borrow_mut();
         board.manual = Default::default();
+        board.order = Default::default();
+        w.set_manual_opponent(false);
+        w.set_manual_position(0);
         clear_filters(&w);
         board.render(&w);
     });
     let weak = window.as_weak();
-    window.on_stats(move |enemy, slot| {
+    window.on_stats(move |enemy, role| {
         let w = weak.unwrap();
-        let board = board.borrow();
-        let slot = slot as usize;
-        let Some(key) = &board.displayed[enemy as usize][slot] else {
-            return;
-        };
-        let Some(champ) = board
-            .data
-            .as_ref()
-            .and_then(|d| d.current.champions.get(key))
-        else {
-            return;
-        };
-        if let Ok(url) = build_url(&champ.id, ROLES[slot], &w.get_provider()) {
+        if let Some(url) = board
+            .borrow()
+            .pick_build(enemy, role as usize, &w.get_provider())
+        {
             let weak = w.as_weak();
             thread::spawn(move || {
                 if webbrowser::open(&url).is_err() {
@@ -1554,7 +1612,8 @@ mod tests {
         w.on_remove(move |enemy, slot| remove.set(Some(("remove", enemy, slot))));
         let click = |x, y| click_at(&w, &screen, x, y);
         click(40., 222.);
-        assert_eq!(w.get_filter(), 0);
+        assert_eq!(w.get_filter(), -1);
+        assert_eq!(w.get_manual_position(), 0);
         click(75., 410.);
         assert_eq!(w.get_focus_key(), "103");
         clear_filters(&w);
@@ -1715,6 +1774,7 @@ mod tests {
         }
         assert!(w.get_opponent());
         assert_eq!(board.manual[1][4].as_deref(), Some("10"));
+        assert_eq!(w.get_manual_position(), -1);
     }
 
     #[test]
@@ -1856,6 +1916,63 @@ mod tests {
             history: load("30-days"),
             cached: false,
         }
+    }
+
+    #[test]
+    #[ignore = "requires published datasets in native/target"]
+    fn manual_pick_positions_use_scoring_roles() {
+        use std::cell::Cell;
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(980, 635));
+        let mut board = Board::default();
+        board.receive(&w, Message::Loaded(Ok(fixture_data())));
+        let click = |x, y| click_at(&w, &screen, x, y);
+        click(40., 315.);
+        assert_eq!(w.get_manual_position(), 1);
+        assert_eq!(w.get_filter(), -1);
+        click(40., 222.);
+        for (position, key, role) in [(0, "103", 2), (1, "111", 4)] {
+            assert_eq!(w.get_manual_position(), position);
+            let row = w
+                .get_rows()
+                .iter()
+                .find(|r| r.key == key && r.slot == role)
+                .unwrap();
+            board.assign(&w, key, role);
+            assert_eq!(w.get_ally_rate(), row.rate);
+        }
+        assert_eq!(w.get_manual_position(), 2);
+        assert!(w.get_rows().iter().all(|r| !matches!(r.slot, 2 | 4)));
+        let action = Rc::new(Cell::new(None));
+        let build = action.clone();
+        w.on_stats(move |enemy, role| build.set(Some((enemy, role))));
+        for (y, suffix) in [
+            (249., "ahri/build-runes/middle"),
+            (343., "nautilus/build-runes/support"),
+        ] {
+            click(30., y);
+            let (enemy, role) = action.take().unwrap();
+            assert!(board
+                .pick_build(enemy, role as usize, "LoLTheory")
+                .unwrap()
+                .ends_with(suffix));
+        }
+        board.move_slot(&w, 0, 2, 4);
+        assert_eq!(board.manual[0][4].as_deref(), Some("103"));
+        assert_eq!(board.order[0].position(4), 0);
+        board.move_slot(&w, 0, 4, 2);
+        let remove = action.clone();
+        w.on_remove(move |enemy, role| remove.set(Some((enemy, role))));
+        click(145., 196.);
+        let (enemy, role) = action.take().unwrap();
+        board.remove(&w, enemy, role as usize);
+        assert_eq!(w.get_manual_position(), 0);
+        assert_eq!(board.order[0].position(4), 1);
+        assert!(w.get_rows().iter().any(|r| r.slot == 2 && r.key == "103"));
+        assert!(w.get_rows().iter().all(|r| r.slot != 4 && r.key != "111"));
     }
 
     #[test]

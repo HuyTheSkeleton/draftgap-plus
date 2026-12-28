@@ -524,12 +524,12 @@ slint::slint! {
             HorizontalLayout {
                 spacing: 1px;
                 for role in root.pick.roles : RoleProbCell {
-                    slot: role.slot; probability: role.probability; active: role.slot == root.slot;
+                    slot: role.slot; probability: role.probability; active: role.slot == root.pick.slot;
                     press => { root.lock_role(role.slot); }
                 }
             }
         }
-        if !root.filled && (root.selected || area.has-hover) : RoleIcon {
+        if root.live && !root.filled && (root.selected || area.has-hover) : RoleIcon {
             slot: root.slot; width: 38px; height: 38px; x: parent.width - self.width - 5px; y: parent.height - self.height - 2px;
         }
         if root.pick.hovering || root.pick.pinned : Label {
@@ -560,6 +560,7 @@ slint::slint! {
     component Sidebar inherits Rectangle {
         in property <DamageMix> mix;
         in property <[Pick]> picks;
+                in property <[int]> order;
         in property <string> heading;
         in property <string> rate;
         in property <float> winrate;
@@ -596,11 +597,11 @@ slint::slint! {
                 }
                 if root.mix.legend != "" : Label { text: root.mix.legend; font-size: 11px; height: 18px; color: #cccdd5; horizontal-alignment: center; }
             }
-            for p[i] in root.picks : ChampionCard {
-                pick: p; slot: i; live: root.live; selected: root.selected == i; accent: root.accent;
-                choose => { root.choose(i); } inspect => { root.inspect(p.key); }
-                remove => { root.remove(i); } stats => { root.stats(i); }
-                lock_role(target) => { root.lock_role(i, target); }
+            for role[i] in root.order : ChampionCard {
+                pick: root.picks[role]; slot: i; live: root.live; selected: root.selected == i; accent: root.accent;
+                choose => { root.choose(i); } inspect => { root.inspect(self.pick.key); }
+                remove => { root.remove(role); } stats => { root.stats(role); }
+                lock_role(target) => { root.lock_role(role, target); }
             }
         }
     }
@@ -753,6 +754,12 @@ slint::slint! {
             root.analysis = true; root.category = 5; root.refresh();
         }
         in property <[Pick]> allies;
+                in property <[int]> ally-order: [0,1,2,3,4];
+                in property <[int]> enemy-order: [0,1,2,3,4];
+                in-out property <int> manual-position: 0;
+                in-out property <bool> manual-opponent;
+                property <bool> selected-enemy: live ? opponent : manual-opponent;
+                property <int> selected-position: live ? filter : manual-position;
         in property <[Pick]> enemies;
         in property <[string]> sites;
         in property <float> ally-winrate: 0.5;
@@ -780,7 +787,9 @@ slint::slint! {
         callback stats(bool,int);
         function select-side(enemy: bool, slot: int) {
             root.focus-key = ""; root.preview-key = ""; root.analysis = false; root.settings-open = false;
-            root.opponent = enemy; root.filter = slot; root.query = ""; root.refresh();
+            root.opponent = enemy;
+                        if !root.live { root.manual-opponent = enemy; root.manual-position = slot; }
+                        root.filter = root.live ? slot : -1; root.query = ""; root.refresh();
         }
         function navigate(event: KeyEvent) -> EventResult {
             if root.analysis || root.settings-open || !root.ready || event.modifiers.shift { return reject; }
@@ -805,6 +814,7 @@ slint::slint! {
             root.settings-open = false; root.analysis = analysis;
             root.focus-key = ""; root.preview-key = "";
             if analysis { root.category = -1; }
+                        else if !root.live { root.opponent = root.manual-opponent; }
             keys.focus(); root.refresh();
         }
         function shortcut(event: KeyEvent) -> EventResult {
@@ -844,7 +854,7 @@ slint::slint! {
                 keys.focus();
                 if root.settings-open && root.pool-search != "" { root.pool-search = ""; }
                 else if root.settings-open { root.close-settings(); return accept; }
-                else if root.analysis { root.analysis = false; root.focus-key = ""; root.preview-key = ""; }
+                else if root.analysis { root.switch-view(false); return accept; }
                 else if root.query != "" { root.query = ""; }
                 else if root.selected-row >= 0 { root.selected-row = -1; }
                 else { root.filter = -1; }
@@ -939,7 +949,8 @@ slint::slint! {
                 spacing: 1px;
                 Sidebar {
                     width: root.width / 6; heading: "ALLY"; rate: root.ally-rate; winrate: root.ally-winrate; accent: Theme.ally;
-                    picks: root.allies; mix: root.ally-mix; selected: root.opponent ? -1 : root.filter; live: root.live;
+                    picks: root.allies; order: root.ally-order; mix: root.ally-mix; live: root.live;
+                                        selected: root.selected-enemy ? -1 : root.selected-position;
                     inspect(key) => {root.inspect-pick(false,key);}
                     choose(i) => { root.select-side(false,i); } remove(i) => { root.remove(false,i); } stats(i) => {root.stats(false,i);}
                     lock_role(slot, target) => { root.lock_role(false, slot, target); }
@@ -1265,7 +1276,8 @@ slint::slint! {
                 }
                 Sidebar {
                     width: root.width / 6; heading: "OPPONENT"; rate: root.enemy-rate; winrate: root.enemy-winrate; accent: Theme.opponent;
-                    picks: root.enemies; mix: root.enemy-mix; selected: root.opponent ? root.filter : -1; live: root.live;
+                    picks: root.enemies; order: root.enemy-order; mix: root.enemy-mix; live: root.live;
+                                        selected: root.selected-enemy ? root.selected-position : -1;
                     inspect(key) => {root.inspect-pick(true,key);}
                     choose(i) => { root.select-side(true,i); } remove(i) => { root.remove(true,i); } stats(i) => {root.stats(true,i);}
                     lock_role(slot, target) => { root.lock_role(true, slot, target); }

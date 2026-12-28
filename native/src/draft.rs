@@ -601,35 +601,43 @@ pub struct Insight {
     pub direction: i32,
 }
 
-// Sum time-specific rating residuals, not champion win rates. A missing sample
-// invalidates only that interval, never a different interval or the whole draft.
-fn scaling_at(history: &Dataset, team: &Team, prior_games: f64, index: usize) -> Option<f64> {
-    let mut total = 0.0;
-    if team.iter().all(Option::is_none) {
-        return None;
-    }
-    for (role, slot) in team.iter().enumerate() {
-        let Some(key) = slot else { continue };
-        let data = history.role(key, role)?;
+pub struct ScalingBucket {
+    pub ratings: [Option<f64>; 5],
+    pub total: Option<f64>,
+}
+
+fn scaling_at(history: &Dataset, team: &Team, prior_games: f64, index: usize) -> ScalingBucket {
+    let ratings = std::array::from_fn(|role| {
+        let data = history.role(team[role].as_deref()?, role)?;
         let sample = data.by_time.as_ref()?.get(index)?.as_ref()?.observed()?;
         if data.stats.games == 0.0 {
             return None;
         }
         let base = data.stats.adjusted_rate(0.5, prior_games);
-        total += rating(sample.adjusted_rate(base, prior_games)) - rating(base);
-    }
-    Some(probability(total))
+        Some(rating(sample.adjusted_rate(base, prior_games)) - rating(base))
+    });
+    // Keep known roles visible, but never draw a partial team as a complete sample.
+    let count = team.iter().flatten().count();
+    let total = (count > 0 && ratings.iter().flatten().count() == count)
+        .then(|| probability(ratings.iter().flatten().sum()));
+    ScalingBucket { ratings, total }
 }
 
 impl Scoring {
-    pub fn scaling(self, history: &Dataset, team: &Team) -> [Option<f64>; 5] {
+    pub fn scaling_buckets(self, history: &Dataset, team: &Team) -> [ScalingBucket; 5] {
         std::array::from_fn(|i| scaling_at(history, team, self.prior_games(), i))
+    }
+
+    pub fn scaling(self, history: &Dataset, team: &Team) -> [Option<f64>; 5] {
+        self.scaling_buckets(history, team)
+            .map(|bucket| bucket.total)
     }
 }
 
 fn scaling_change(history: &Dataset, team: &Team, prior_games: f64) -> Option<f64> {
     Some(
-        (scaling_at(history, team, prior_games, 4)? - scaling_at(history, team, prior_games, 0)?)
+        (scaling_at(history, team, prior_games, 4).total?
+            - scaling_at(history, team, prior_games, 0).total?)
             * 100.0,
     )
 }
@@ -1035,6 +1043,26 @@ mod tests {
             None
         );
         close(winrate(&data, &data, &team, &Team::default()), 0.6);
+    }
+
+    #[test]
+    fn incomplete_bucket_keeps_known_roles_and_other_intervals() {
+        let history = Dataset::parse(br#"{"version":"1","championData":{
+            "1":{"id":"A","name":"A","statsByRole":{"0":{"wins":5000,"games":10000,"statsByTime":[{"games":1000,"wins":600},null,{"games":1000,"wins":400}]}}},
+            "2":{"id":"B","name":"B","statsByRole":{"3":{"wins":3000,"games":4000,"statsByTime":[{"games":1000,"wins":800},{"games":1000,"wins":700},{"games":1000,"wins":600}]}}}
+        }}"#).unwrap();
+        let team = [Some("1".into()), None, None, Some("2".into()), None];
+        let buckets = Scoring::default().scaling_buckets(&history, &team);
+        close(buckets[0].ratings[0].unwrap(), rating(0.55));
+        close(buckets[0].ratings[3].unwrap(), rating(0.75) - rating(0.70));
+        close(
+            buckets[0].total.unwrap(),
+            probability(rating(0.55) + rating(0.75) - rating(0.70)),
+        );
+        assert_eq!(buckets[1].total, None);
+        assert_eq!(buckets[1].ratings[0], None);
+        close(buckets[1].ratings[3].unwrap(), 0.0);
+        assert!(buckets[2].total.unwrap() < 0.5);
     }
 
     #[test]

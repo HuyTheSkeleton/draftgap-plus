@@ -40,7 +40,8 @@ slint::slint! {
     export struct HoverPair { name: string, icon: Portrait, effect: string, pick: Pick }
     export struct HoverHint { title: string, message: string, direction: int, relation: string, pairs: [HoverPair] }
     export struct PairMark { name: string, icon: Portrait, effect: string, exact: string, direction: int, value: float }
-    export struct ScalePoint { valid: bool, fraction: float, label: string }
+    export struct ScaleRole { pick: Pick, effect: string, direction: int }
+    export struct ScalePoint { valid: bool, fraction: float, label: string, roles: [ScaleRole] }
     export struct Row { key: string, slot: int, pick: Pick, tier: string, games: string, games_value: float, delta: string, delta_value: float, rate: string, winrate: float, positive: bool, favorite: bool, unavailable: bool, banned: bool, champions: string, champions_wr: float, matchups: string, matchups_wr: float, duos: string, duos_wr: float, duo: PairMark, matchup: PairMark }
     export struct PoolEntry { key: string, name: string, icon: Portrait, favorite: bool }
 
@@ -158,7 +159,8 @@ slint::slint! {
         for sample[i] in root.points : Rectangle {
             x: 0px; y: 0px; width: root.width; height: root.height;
             if i > 0 && sample.valid && root.points[i - 1].valid : Path {
-                x: 0px; y: 0px; width: root.width; height: root.height;
+                // Slint fits the viewbox inside the stroke. Keep its coordinates aligned with the markers.
+                x: -2px; y: -2px; width: root.width + 4px; height: root.height + 4px;
                 viewbox-width: max(1, root.width / 1px); viewbox-height: max(1,root.height / 1px);
                 stroke: root.tint; stroke-width: 4px;
                 MoveTo { x: (i - 0.5) * root.width / 5px; y: root.points[i - 1].fraction * root.height / 1px; }
@@ -613,35 +615,91 @@ slint::slint! {
             }
         }
     }
-    component ScalingChart inherits Rectangle {
+    component ScalingTeam inherits VerticalLayout {
+        in property <ScalePoint> point;
+        in property <string> team;
+        in property <color> accent;
+        horizontal-stretch: 1; preferred-width: 0px; alignment: start;
+        HorizontalLayout { height: 26px;
+            Label { text: root.team; color: root.accent; font-size: 15px; font-weight: 700; }
+            Label { horizontal-stretch: 1; horizontal-alignment: right; text: root.point.valid ? root.point.label : "Unavailable"; color: root.point.valid ? root.accent : Theme.muted; font-size: 16px; font-weight: 600; }
+        }
+        if root.point.roles.length == 0 : Label { height: 24px; text: "No picks"; color: Theme.muted; font-size: 13px; }
+        for row[i] in root.point.roles : Rectangle {
+            height: 23px; background: mod(i, 2) == 0 ? Theme.background : transparent;
+            HorizontalLayout { padding-left: 4px; padding-right: 4px; spacing: 5px;
+                VerticalLayout { alignment: center; RoleIcon { slot: row.pick.slot; width: 17px; height: 17px; accessible-label: row.pick.role; } }
+                if row.pick.icon.w > 0 : VerticalLayout { alignment: center; Avatar { width: 19px; height: 19px; icon: row.pick.icon; } }
+                Label { horizontal-stretch: 1; text: row.pick.name; font-family: Theme.body; font-size: 12px; }
+                Label { text: row.effect; color: row.direction > 0 ? Theme.gain : row.direction < 0 ? Theme.loss : Theme.muted; font-size: 14px; font-weight: 600; }
+            }
+        }
+    }
+    component ScalingChart inherits FocusScope {
         in property <[ScalePoint]> ally-curve;
         in property <[ScalePoint]> enemy-curve;
         in property <int> scale-span: 5;
-        background: Theme.primary; border-radius: 6px;
-        Label { x: 14px; y: 9px; height: 22px; width: parent.width - 28px; text: "SCALING  ·  GAME LENGTH IN MINUTES"; font-weight: 600; }
+        in-out property <int> bucket;
+        property <int> hover: -1;
+        property <int> shown: hover < 0 ? bucket : hover;
+        property <[string]> periods: ["0–20", "20–25", "25–30", "30–35", "35+"];
+        accessible-role: slider;
+        accessible-label: "Scaling by game length in minutes";
+        accessible-value: periods[shown] + " min · Ally " + ally-curve[shown].label + " · Opponent " + enemy-curve[shown].label;
+        accessible-action-increment => { root.select(root.bucket + 1); }
+        accessible-action-decrement => { root.select(root.bucket - 1); }
+        function select(index: int) { root.hover = -1; root.bucket = clamp(index, 0, 4); }
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow { root.select(root.bucket - 1); }
+            else if event.text == Key.RightArrow { root.select(root.bucket + 1); }
+            else if event.text == Key.Home { root.select(0); }
+            else if event.text == Key.End { root.select(4); }
+            else if event.text == Key.Return || event.text == " " { root.select(root.shown); }
+            else { return reject; }
+            return accept;
+        }
+        Rectangle { background: Theme.primary; border-radius: 6px; border-width: 1px; border-color: root.has-focus ? Theme.secondary : transparent; }
+        HorizontalLayout { x: 12px; y: 4px; height: 22px; width: root.width - 24px;
+            Label { text: "SCALING  ·  " + root.periods[root.shown] + " MIN"; font-weight: 700; font-size: 16px; }
+            Label { horizontal-stretch: 1; horizontal-alignment: right; color: Theme.muted; font-family: Theme.body; font-size: 11px; text: "Hover to preview · Click or use ← / → to select"; }
+        }
         plot := Rectangle {
-            x: 88px; y: 46px; width: parent.width - 102px; height: max(1px, parent.height - 140px);
+            x: 88px; y: 34px; width: parent.width - 102px; height: max(50px, parent.height - 290px);
             for period in 5 : Rectangle {
-                x: period * plot.width / 5; y: 0px; width: plot.width / 5; height: plot.height + 86px;
-                background: band.has-hover ? Theme.surface : transparent;
-                band := TouchArea {}
+                x: period * plot.width / 5; y: -5px; width: plot.width / 5; height: plot.height + 68px;
+                background: root.shown == period ? Theme.surface : transparent;
+                if root.bucket == period : Rectangle { y: parent.height - 2px; height: 2px; background: Theme.secondary; }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        if self.has-hover { root.hover = period; }
+                        else if root.hover == period { root.hover = -1; }
+                    }
+                    clicked => { root.focus(); root.select(period); }
+                }
             }
             for n[i] in [1,0,-1] : Rectangle {
                 x: 0px; y: plot.height * i / 2; height: 1px; width: plot.width;
                 background: i == 1 ? #777785 : Theme.border;
                 Label { x: -85px; y: -10px; height: 20px; width: 72px; horizontal-alignment: right; color: Theme.muted; text: (50 + root.scale-span * n) + "%"; }
             }
-            for duration[i] in ["0–20", "20–25", "25–30", "30–35", "35+"] : Rectangle {
+            for duration[i] in root.periods : Rectangle {
                 x: (i + 0.5) * plot.width / 5; y: 0px; width: 1px; height: plot.height; background: Theme.border;
-                Label { width: 86px; x: -43px; y: plot.height + 10px; height: 21px; horizontal-alignment: center; text: duration; color: Theme.muted; }
-                Label { width: 86px; x: -43px; y: plot.height + 37px; height: 21px; horizontal-alignment: center; text: root.ally-curve[i].label; color: Theme.ally; }
-                Label { width: 86px; x: -43px; y: plot.height + 60px; height: 21px; horizontal-alignment: center; text: root.enemy-curve[i].label; color: Theme.opponent; }
+                Label { width: 86px; x: -43px; y: plot.height + 5px; height: 18px; font-size: 14px; horizontal-alignment: center; text: duration; color: Theme.muted; }
+                Label { width: 86px; x: -43px; y: plot.height + 23px; height: 18px; font-size: 14px; horizontal-alignment: center; text: root.ally-curve[i].label; color: Theme.ally; }
+                Label { width: 86px; x: -43px; y: plot.height + 41px; height: 18px; font-size: 14px; horizontal-alignment: center; text: root.enemy-curve[i].label; color: Theme.opponent; }
             }
             Curve { points: root.ally-curve; tint: Theme.ally; }
             Curve { points: root.enemy-curve; tint: Theme.opponent; }
-            Label { x: -81px; y: plot.height + 37px; height: 21px; width: 78px; text: "ALLY"; color: Theme.ally; font-weight: 600; }
-            Label { x: -81px; y: plot.height + 60px; height: 21px; width: 78px; text: "OPPONENT"; color: Theme.opponent; font-weight: 600; }
+            Label { x: -81px; y: plot.height + 23px; height: 18px; font-size: 14px; width: 78px; text: "ALLY"; color: Theme.ally; font-weight: 600; }
+            Label { x: -81px; y: plot.height + 41px; height: 18px; font-size: 14px; width: 78px; text: "OPPONENT"; color: Theme.opponent; font-weight: 600; }
         }
+        HorizontalLayout { x: 12px; width: root.width - 24px; y: root.height - 190px; height: 141px; spacing: 16px;
+            ScalingTeam { team: "ALLY  ·  " + root.periods[root.shown] + " MIN"; accent: Theme.ally; point: root.ally-curve[root.shown]; }
+            ScalingTeam { team: "OPPONENT  ·  " + root.periods[root.shown] + " MIN"; accent: Theme.opponent; point: root.enemy-curve[root.shown]; }
+        }
+        Label { x: 12px; y: root.height - 47px; width: root.width - 24px; height: 44px; wrap: word-wrap; font-family: Theme.body; font-size: 11px; color: Theme.muted;
+            text: "50% means no change from each pick’s fixed 30-day role baseline. Effects are percentage points from 50%. Totals combine adjusted ratings, not percentages. Curves show independent trends, not win odds. — = missing data."; }
     }
     component Value inherits Label {
         in property <Metric> metric;
@@ -1054,6 +1112,7 @@ slint::slint! {
         }
         in property <[ScalePoint]> ally-curve;
         in property <[ScalePoint]> enemy-curve;
+        in-out property <int> scale-bucket: 2;
         in property <int> scale-span: 5;
         in property <DamageMix> ally-mix;
         in property <DamageMix> enemy-mix;
@@ -1648,8 +1707,7 @@ slint::slint! {
                                         DuoTable { rows: root.enemy-duos; footer: root.enemy-duo-footer; accent: Theme.opponent; sort-column: root.overview-sort-col[6]; sort-descending: root.overview-sort-desc[6]; sort(c) => {root.sort-overview(6, c);} inspect(pick) => {root.inspect(true,pick,false);} decompose(r) => {root.decompose(r);} }
                                     }
                                 }
-                                Label { text: "SCALING"; font-size: 20px; font-weight: 600; }
-                                ScalingChart { height: 280px; ally-curve: root.ally-curve; enemy-curve: root.enemy-curve; scale-span: root.scale-span; }
+                                ScalingChart { height: 440px; bucket <=> root.scale-bucket; ally-curve: root.ally-curve; enemy-curve: root.enemy-curve; scale-span: root.scale-span; }
                                 Label { height: 32px; wrap: word-wrap; color: Theme.muted; font-size: 12px;
                                     text: "Impact is the adjusted winrate minus 50% in percentage points. Team winrate includes all pairs on both teams. Pair effects use 30-day data and aren’t additive."; }
                             }
@@ -1662,9 +1720,12 @@ slint::slint! {
                                 press => {root.head-to-head = i == 0; root.refresh();}
                             }
                         }
-                        if root.category == 4 : ScalingChart {
+                        if root.category == 4 : scale-scroll := ScrollView {
                             vertical-stretch: 1;
-                            ally-curve: root.ally-curve; enemy-curve: root.enemy-curve; scale-span: root.scale-span;
+                            VerticalLayout {
+                                ScalingChart { height: max(348px, scale-scroll.visible-height); bucket <=> root.scale-bucket;
+                                    ally-curve: root.ally-curve; enemy-curve: root.enemy-curve; scale-span: root.scale-span; }
+                            }
                         }
                         if root.category == 3 || root.category == 5 : Rectangle {
                             vertical-stretch: 1;
@@ -1699,8 +1760,8 @@ slint::slint! {
                                 }
                             }
                         }
-                        if root.category >= 0 : Label { height: 42px; wrap: word-wrap; color: Theme.muted; font-size: 13px;
-                            text: root.category == 5 ? "Pair effects use 30-day data and aren’t additive. Possible picks show pair fit, not full draft scores. pp = percentage points." : root.category == 4 ? "50% is each team’s own baseline, not its chance to win. Gaps mean there isn’t enough data for that time window." : root.category == 3 ? "Green favors the selected team; red flags a risk. Estimates change as picks come in. pp = percentage points." : "Impact is the adjusted winrate minus 50% in percentage points. Team winrate includes all pairs on both teams.";
+                        if root.category >= 0 && root.category != 4 : Label { height: 42px; wrap: word-wrap; color: Theme.muted; font-size: 13px;
+                            text: root.category == 5 ? "Pair effects use 30-day data and aren’t additive. Possible picks show pair fit, not full draft scores. pp = percentage points." : root.category == 3 ? "Green favors the selected team; red flags a risk. Estimates change as picks come in. pp = percentage points." : "Impact is the adjusted winrate minus 50% in percentage points. Team winrate includes all pairs on both teams.";
                         }
                     }
                     if !root.analysis : VerticalLayout {

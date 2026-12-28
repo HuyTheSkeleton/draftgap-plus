@@ -481,29 +481,53 @@ impl Board {
         }
     }
     fn scaling_curves(&self, w: &DraftWindow, data: &Data, ally: &Team, opponent: &Team) {
-        let ours = self.prefs.scoring.scaling(&data.history, ally);
-        let theirs = self.prefs.scoring.scaling(&data.history, opponent);
+        let ours = self.prefs.scoring.scaling_buckets(&data.history, ally);
+        let theirs = self.prefs.scoring.scaling_buckets(&data.history, opponent);
         let peak = ours
             .iter()
             .chain(&theirs)
-            .flatten()
+            .filter_map(|bucket| bucket.total)
             .map(|rate| (rate - 0.5).abs())
             .fold(0.0_f64, f64::max);
         let span = ((peak * 20.).ceil().max(1.) / 20.).min(0.5);
-        let curve = |values: [Option<f64>; 5]| {
+        let curve = |team: &Team, buckets: [draft::ScalingBucket; 5]| {
+            let picks: Vec<_> = team
+                .iter()
+                .enumerate()
+                .filter_map(|(role, key)| Some((role, self.pick(Some(key.as_deref()?), role))))
+                .collect();
             model(
-                values
+                buckets
                     .into_iter()
-                    .map(|rate| ui::ScalePoint {
-                        valid: rate.is_some(),
-                        label: rate.map(percent).unwrap_or_else(|| "—".into()),
-                        fraction: (0.5 - (rate.unwrap_or(0.5) - 0.5) / (2. * span)) as f32,
+                    .map(|bucket| {
+                        let rows = picks
+                            .iter()
+                            .map(|(role, pick)| {
+                                let impact = bucket.ratings[*role].map(|rating| {
+                                    metric("", draft::rating_to_winrate(rating), false)
+                                });
+                                ui::ScaleRole {
+                                    pick: pick.clone(),
+                                    effect: impact
+                                        .as_ref()
+                                        .map_or_else(|| "—".into(), |m| m.value.clone()),
+                                    direction: impact.map_or(0, |m| m.direction),
+                                }
+                            })
+                            .collect();
+                        ui::ScalePoint {
+                            roles: model(rows),
+                            valid: bucket.total.is_some(),
+                            label: bucket.total.map(percent).unwrap_or_else(|| "—".into()),
+                            fraction: (0.5 - (bucket.total.unwrap_or(0.5) - 0.5) / (2. * span))
+                                as f32,
+                        }
                     })
                     .collect(),
             )
         };
-        w.set_ally_curve(curve(ours));
-        w.set_enemy_curve(curve(theirs));
+        w.set_ally_curve(curve(ally, ours));
+        w.set_enemy_curve(curve(opponent, theirs));
         w.set_scale_span((span * 100.).round() as i32);
     }
     fn analysis_overview(&self, w: &DraftWindow, data: &Data, team: &Team, enemy: &Team) {
@@ -4279,6 +4303,54 @@ mod tests {
         assert!(w.get_overview_scroll_y() < contribution_y);
         w.set_overview_scroll_y(0.);
 
+        w.set_category(4);
+        board.borrow_mut().render(&w);
+        for (curve, team) in [
+            (w.get_ally_curve(), full_allies),
+            (w.get_enemy_curve(), full_enemies),
+        ] {
+            for point in curve.iter() {
+                assert_eq!(
+                    point
+                        .roles
+                        .iter()
+                        .map(|row| row.pick.key.to_string())
+                        .collect::<Vec<_>>(),
+                    team
+                );
+                assert!(point.roles.iter().all(|row| row.effect.ends_with(" pp")));
+            }
+        }
+        let press = |key: platform::Key| {
+            let text: SharedString = key.into();
+            w.window()
+                .dispatch_event(platform::WindowEvent::KeyPressed { text: text.clone() });
+            w.window()
+                .dispatch_event(platform::WindowEvent::KeyReleased { text });
+        };
+        click_at(&w, &screen, 315., 365.);
+        assert_eq!(w.get_scale_bucket(), 0);
+        press(platform::Key::RightArrow);
+        assert_eq!(w.get_scale_bucket(), 1);
+        w.window()
+            .dispatch_event(platform::WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(735., 365.),
+            });
+        platform::update_timers_and_animations();
+        assert_eq!(w.get_scale_bucket(), 1, "hover only previews");
+        press(platform::Key::Return);
+        assert_eq!(w.get_scale_bucket(), 4, "Enter keeps the hovered bucket");
+        press(platform::Key::RightArrow);
+        assert_eq!(w.get_scale_bucket(), 4);
+        press(platform::Key::Home);
+        assert_eq!(w.get_scale_bucket(), 0);
+        press(platform::Key::End);
+        assert_eq!(w.get_scale_bucket(), 4);
+        press(platform::Key::LeftArrow);
+        assert_eq!(w.get_scale_bucket(), 3);
+        w.window()
+            .dispatch_event(platform::WindowEvent::PointerExited);
+
         // 2a. Enter Overview from Opponent side.
         {
             let mut b = board.borrow_mut();
@@ -4429,6 +4501,105 @@ mod tests {
         let output = std::env::var_os("DRAFTGAP_VISUAL_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| "target/visual/current".into());
+        let capture = |name: &str| {
+            use slint::platform::{PointerEventButton, WindowEvent};
+            use std::io::{BufWriter, Write};
+
+            // Jump via the metric cards after each resize: tables switch between stacked and paired.
+            let jump = match name {
+                "analysis-contributions-sorted" => Some((0.75, 250.)),
+                "analysis-matchups-sorted" => Some((5. / 12., 330.)),
+                _ => None,
+            };
+            for (width, height) in [
+                (980, 635),
+                (1220, 790),
+                (1280, 720),
+                (1366, 768),
+                (1920, 1080),
+                (2560, 1440),
+            ] {
+                let dir = output.join(format!("{width}x{height}"));
+                fs::create_dir_all(&dir).unwrap();
+                screen.set_size(PhysicalSize::new(width, height));
+                let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+                let mut draw = || {
+                    screen.request_redraw();
+                    assert!(screen.draw_if_needed(|renderer| {
+                        renderer.render(&mut pixels, width as usize);
+                    }));
+                };
+
+                // Resolve bindings first, then capture and benchmark only the settled frame.
+                if jump.is_some() {
+                    w.set_overview_scroll_y(0.);
+                }
+                draw();
+                if let Some((x, y)) = jump {
+                    let position = slint::LogicalPosition::new(width as f32 * x, y);
+                    let button = PointerEventButton::Left;
+                    w.window()
+                        .dispatch_event(WindowEvent::PointerMoved { position });
+                    draw();
+                    w.window()
+                        .dispatch_event(WindowEvent::PointerPressed { position, button });
+                    w.window()
+                        .dispatch_event(WindowEvent::PointerReleased { position, button });
+                    w.window().dispatch_event(WindowEvent::PointerExited);
+                    draw();
+                }
+                if name == "hover" || name == "hover-pairs" {
+                    w.window()
+                        .dispatch_event(platform::WindowEvent::PointerMoved {
+                            position: slint::LogicalPosition::new(width as f32 / 2., 260.),
+                        });
+                    draw();
+                }
+                // Allow the 2 s sidebar count-up to settle even at the first size.
+                advance(2100);
+                draw();
+                if (width, height) == (1220, 790) {
+                    let mut times = [std::time::Duration::ZERO; 7];
+                    for time in &mut times {
+                        let start = Instant::now();
+                        draw();
+                        *time = start.elapsed();
+                    }
+                    times.sort();
+                    eprintln!("{name} 1220x790 median full redraw: {:?}", times[3]);
+                }
+                let rgb: Vec<_> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+                if name == "hover" || name == "hover-pairs" {
+                    w.window()
+                        .dispatch_event(platform::WindowEvent::PointerExited);
+                }
+                if jump.is_some() {
+                    let y = w.get_overview_scroll_y();
+                    assert!(y < -200., "{name} {width}x{height}: scroll y = {y}");
+                    w.set_overview_scroll_y(0.);
+                }
+                let path = dir.join(format!("{name}.png"));
+                let file = fs::File::create_new(&path)
+                    .unwrap_or_else(|err| panic!("Cannot create {}: {err}", path.display()));
+                let mut writer = BufWriter::new(file);
+                image::write_buffer_with_format(
+                    &mut writer,
+                    &rgb,
+                    width,
+                    height,
+                    image::ColorType::Rgb8,
+                    image::ImageFormat::Png,
+                )
+                .unwrap();
+                writer.flush().unwrap();
+            }
+        };
+        board.receive(&w, Message::Loaded(Err("Offline fixture".into())));
+        assert!(w.get_failed() && !w.get_ready());
+        assert!(w.get_notice().contains("Offline fixture"));
+        capture("no-data");
+        w.set_failed(false);
+        screen.set_size(PhysicalSize::new(1220, 790));
         let start = Instant::now();
         board.receive(&w, Message::Loaded(Ok(fixture_data())));
         header::refresh(&w, board.data.as_ref().unwrap(), header::capture_time());
@@ -4455,65 +4626,17 @@ mod tests {
             let art = data::thumbnail(&fs::read(path).unwrap(), false).unwrap();
             board.receive(&w, Message::Splash(id.into(), false, Some(art)));
         }
-
-        let capture = |name: &str| {
-            for (width, height) in [
-                (980, 635),
-                (1220, 790),
-                (1280, 720),
-                (1366, 768),
-                (1920, 1080),
-                (2560, 1440),
-            ] {
-                let dir = output.join(format!("{width}x{height}"));
-                fs::create_dir_all(&dir).unwrap();
-                screen.set_size(PhysicalSize::new(width, height));
-                let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
-                let mut draw = || {
-                    screen.request_redraw();
-                    assert!(screen.draw_if_needed(|renderer| {
-                        renderer.render(&mut pixels, width as usize);
-                    }));
-                };
-
-                // Resolve bindings first, then capture and benchmark only the settled frame.
-                draw();
-                if name == "hover" || name == "hover-pairs" {
-                    w.window()
-                        .dispatch_event(platform::WindowEvent::PointerMoved {
-                            position: slint::LogicalPosition::new(width as f32 / 2., 260.),
-                        });
-                    draw();
-                }
-                // Allow the 2 s sidebar count-up to settle even at the first size.
-                advance(2100);
-                draw();
-                if (width, height) == (1220, 790) {
-                    let mut times = [std::time::Duration::ZERO; 7];
-                    for time in &mut times {
-                        let start = Instant::now();
-                        draw();
-                        *time = start.elapsed();
-                    }
-                    times.sort();
-                    eprintln!("{name} 1220x790 median full redraw: {:?}", times[3]);
-                }
-                let rgb: Vec<_> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
-                if name == "hover" || name == "hover-pairs" {
-                    w.window()
-                        .dispatch_event(platform::WindowEvent::PointerExited);
-                }
-                image::save_buffer(
-                    dir.join(format!("{name}.png")),
-                    &rgb,
-                    width,
-                    height,
-                    image::ColorType::Rgb8,
-                )
-                .unwrap();
-            }
-        };
         capture("empty");
+        w.set_analysis(true);
+        w.set_category(-1);
+        board.render(&w);
+        assert_eq!(w.get_dodge_title(), "No estimate yet");
+        assert!(w.get_ally_summary().iter().all(|m| !m.available));
+        assert!(w.get_enemy_summary().iter().all(|m| !m.available));
+        assert_eq!(w.get_matchups().row_count(), 0);
+        capture("analysis-empty");
+        w.set_analysis(false);
+        w.set_category(0);
         w.set_filter(2);
         w.set_query("Ahri".into());
         board.render(&w);
@@ -4523,6 +4646,21 @@ mod tests {
         board.manual[0][2] = Some("103".into());
         board.render(&w);
         capture("ahri");
+        w.set_analysis(true);
+        w.set_category(-1);
+        w.set_opponent(true);
+        board.render(&w);
+        assert_eq!(w.get_ally_contributions().row_count(), 1);
+        assert_eq!(
+            w.get_ally_contributions().row_data(0).unwrap().pick.key,
+            "103"
+        );
+        assert_eq!(w.get_enemy_contributions().row_count(), 0);
+        assert_eq!(w.get_matchups().row_count(), 0);
+        capture("analysis-one-sided");
+        w.set_opponent(false);
+        w.set_category(0);
+        w.set_analysis(false);
         board.manual[1][2] = Some("238".into());
         board.render(&w);
         assert!(!w.get_team_full() && !w.get_draft_full());
@@ -4612,9 +4750,108 @@ mod tests {
         assert_eq!(w.get_ally_duos().row_count(), 10);
         assert_eq!(w.get_enemy_duos().row_count(), 10);
         capture("analysis-overview-full");
-        w.set_head_to_head(false);
+        let icons = std::mem::take(&mut board.icons);
+        let art = std::mem::take(&mut board.art);
         board.render(&w);
+        let top = w.get_allies().row_data(0).unwrap();
+        assert_eq!(top.name, "Garen");
+        assert_eq!(top.art.size().width, 0);
+        let lane = w.get_matchups().row_data(0).unwrap();
+        assert_eq!((lane.ally.icon.w, lane.opponent.icon.w), (0, 0));
+        assert_eq!(lane.ally_rate, "47.35%");
+        capture("analysis-no-art");
+        board.icons = icons;
+        board.art = art;
+
+        w.set_ignore_winrates(true);
+        board.prefs.scoring.ignore_champion_winrates = true;
+        board.render(&w);
+        for summary in [w.get_ally_summary(), w.get_enemy_summary()] {
+            let base = summary.row_data(0).unwrap();
+            assert_eq!(base.rate, "Off");
+            assert!(!base.available && base.jump_target == -1);
+        }
+        assert_eq!(w.get_ally_champions().row_count(), 0);
+        assert_eq!(w.get_enemy_champions().row_count(), 0);
+        capture("analysis-overview-base-off");
+        w.set_ignore_winrates(false);
+        board.prefs.scoring.ignore_champion_winrates = false;
+        board.render(&w);
+
+        // Sort and report callbacks read the same board as the rendered Overview.
+        *reports.borrow_mut() = board;
+        w.invoke_sort_overview(0, 5);
+        assert!(w
+            .get_ally_contributions()
+            .iter()
+            .map(|r| r.total_wr)
+            .is_sorted_by(|a, b| a >= b));
+        assert_eq!(
+            w.get_enemy_contributions().row_data(0).unwrap().pick.key,
+            "122"
+        );
+        capture("analysis-contributions-sorted");
+        let mut sort_times = [std::time::Duration::ZERO; 7];
+        for elapsed in &mut sort_times {
+            let start = Instant::now();
+            for _ in 0..10 {
+                for _ in 0..3 {
+                    w.invoke_sort_overview(0, 5);
+                }
+            }
+            *elapsed = start.elapsed() / 30;
+        }
+        sort_times.sort();
+        eprintln!(
+            "Full Overview sort model refresh (median of seven 30-sort batches): {:?}",
+            sort_times[3]
+        );
+        w.invoke_sort_overview(0, 5);
+        w.invoke_sort_overview(0, 5);
+        let garen = w.get_ally_contributions().row_data(0).unwrap().pick;
+        assert_eq!(garen.key, "86");
+        w.invoke_inspect(false, garen, false);
+        let report = w.get_report();
+        assert_eq!(report.lines.row_count(), 9);
+        assert!(report
+            .insights
+            .iter()
+            .any(|hint| hint.pairs.iter().any(|p| p.pick.key == "122")));
+        capture("champion-dialog-full");
+        let escape = || {
+            w.window()
+                .dispatch_event(platform::WindowEvent::KeyPressed {
+                    text: platform::Key::Escape.into(),
+                });
+            w.window()
+                .dispatch_event(platform::WindowEvent::KeyReleased {
+                    text: platform::Key::Escape.into(),
+                });
+            platform::update_timers_and_animations();
+        };
+        let lane = report.lines.iter().find(|r| r.second.key == "122").unwrap();
+        w.invoke_decompose(lane.reading);
+        assert!(w.get_reading_open());
+        escape();
+        assert!(!w.get_reading_open() && w.get_report_open());
+        assert_eq!(w.get_report_pick().key, "86");
+        escape();
+        assert!(!w.get_report_open() && w.get_analysis());
+        assert_eq!(w.get_category(), -1);
+
+        w.set_head_to_head(false);
+        reports.borrow_mut().render(&w);
         assert_eq!(w.get_matchups().row_count(), 25);
+        w.invoke_sort_overview(4, 2);
+        assert!(w
+            .get_matchups()
+            .iter()
+            .map(|r| r.games.parse::<u64>().unwrap())
+            .is_sorted_by(|a, b| a >= b));
+        capture("analysis-matchups-sorted");
+        w.invoke_sort_overview(4, 2);
+        w.invoke_sort_overview(4, 2);
+        let mut board = std::mem::take(&mut *reports.borrow_mut());
         w.set_head_to_head(true);
         w.set_category(0);
         board.render(&w);
@@ -4633,9 +4870,21 @@ mod tests {
         board.render(&w);
         capture("analysis-insights");
         w.set_opponent(false);
+        w.set_category(4);
+        let previous_bucket = w.get_scale_bucket();
+        w.set_scale_bucket(4);
+        board.render(&w);
+        assert_eq!(w.get_scale_bucket(), 4);
+        for curve in [w.get_ally_curve(), w.get_enemy_curve()] {
+            assert_eq!(curve.row_count(), 5);
+            assert!(curve.row_data(4).unwrap().valid);
+        }
+        capture("analysis-scaling-full-35-plus");
+        w.set_scale_bucket(previous_bucket);
         w.set_category(0);
         w.set_analysis(false);
         board.receive(&w, Message::League(live));
+        let locked_art = board.art.remove("Thresh");
         if let Ok(bytes) = fs::read("target/Thresh.jpg") {
             let gray = data::thumbnail(&bytes, true).unwrap();
             assert!(gray.pixels().all(|p| p[0] == p[1] && p[1] == p[2]));
@@ -4665,6 +4914,10 @@ mod tests {
         board.render(&w);
         capture("league-favorites-imported");
 
+        // The headless fixture has no splash worker to replace hover art on lock.
+        if let Some(art) = locked_art {
+            board.art.insert("Thresh".into(), art);
+        }
         let mut finished = select_event(None);
         if let Event::Draft {
             allies, enemies, ..
@@ -4683,7 +4936,21 @@ mod tests {
         assert!(w.get_draft_full());
         assert_eq!(w.get_ally_winrate(), final_rate);
         assert_eq!(w.get_rows().row_count(), 0);
+        assert!(!w.get_live());
+        w.set_analysis(true);
+        w.set_category(-1);
+        board.render(&w);
+        let mid = w.get_matchups().row_data(2).unwrap();
+        assert_eq!(
+            (mid.ally.key.as_str(), mid.opponent.key.as_str()),
+            ("238", "103")
+        );
+        capture("analysis-post-game");
+        w.set_analysis(false);
+        w.set_category(0);
         board.remove(&w, false, 2);
+        assert!(!w.get_draft_full());
+        capture("post-game-edited");
         assert!(w
             .get_rows()
             .iter()

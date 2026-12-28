@@ -52,6 +52,18 @@ fn compare(patch: &Dataset, days: &Dataset, cases: Vec<Case>) {
             &case.summary,
         );
         if let Some(expected) = case.scaling {
+            let buckets = scoring.scaling_buckets(days, &case.team);
+            let reconstructed = buckets.map(|bucket| {
+                for (slot, rating) in case.team.iter().zip(bucket.ratings) {
+                    assert_eq!(slot.is_some(), rating.is_some(), "{name} scaling role");
+                }
+                draftgap_native::draft::rating_to_winrate(bucket.ratings.iter().flatten().sum())
+            });
+            check(
+                &format!("{name} scaling components"),
+                &reconstructed,
+                &expected,
+            );
             check(
                 &format!("{name} scaling"),
                 &scoring.scaling(days, &case.team).map(Option::unwrap),

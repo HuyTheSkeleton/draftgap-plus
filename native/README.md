@@ -64,13 +64,15 @@ Select a role to move the champion or swap it with another locked pick. During l
 
 With **Advanced winrates** on, the recommendation table shows the Champions, Matchups and Duos component winrates. With it off, the table shows each candidate’s largest adjusted duo and opponent effect by absolute magnitude. Click a column header to sort by that column; click again to reverse. Pair numbers are percentage points relative to neutral, not raw pair winrates. Green and red mark effects of at least one point; smaller effects stay muted. A dash means no observed pair. Hover a row for champion names, or use Preview for the full breakdown.
 
-Draft Analysis → Scaling compares the two lineups across five game durations. Each series measures the team's relative strength at that duration against its own baseline (50% neutral). The curves are not complementary win probabilities. A missing point indicates insufficient historical data for the lineup. Previews, role changes and hover analysis affect the chart without changing the League client.
+In Overview or Draft Analysis → Scaling, hover over one of five time windows to preview both teams’ role breakdowns. Click to keep a window selected, or focus the chart and use Left/Right, Home or End. Enter or Space keeps the hovered window. Focused analysis includes a valid preview; Overview uses the actual lineups.
+
+Each pick’s fixed baseline is its adjusted 30-day rate in that role. The chart centers no change at 50%. Role effects show percentage points from neutral; team totals combine the underlying rating differences before converting back to a percentage. The two curves are **not** complementary win probabilities. Missing data leaves a gap for that team and time window; known role effects remain visible.
 
 ## Smoke test
 
 Click Ally Mid, search for Ahri and click her row. Check that Mid and Ahri disappear from ally recommendations and both winrates update. Choose Opponent Mid and pick Zed. Compare rankings, remove picks with × and reset. Click a column header to sort the table; click again to reverse. When the ally team is full, the next pick switches to the opponent side automatically. With LoLTheory selected (the default), Ahri’s Build link should open `https://loltheory.gg/lol/champion/ahri/build-runes/middle`; with LoLalytics selected it opens `https://lolalytics.com/lol/ahri/build/?lane=middle`.
 
-Open Draft Analysis to see the Overview page: dodge status, insights, ally and opponent summary cards, total champion contribution tables, individual champions, matchups (head-to-head or all role pairs), duos and scaling. The focus tabs (Matchups, Duos, Champions, Insights, Scaling, Pick guide) show one side at a time and let you inspect or change a champion's role. The red, blue and white bars show the current lineup's physical, magic and true damage shares. Preview a recommendation to include it in analysis only. The sidebars stay on the actual draft. Live draft changes clear previews. Pair impact is the adjusted winrate relative to 50% after accounting for individual strength, not the raw pair winrate. Pair game counts average the two reported directions.
+Open Draft Analysis to see the Overview page: draft verdict, insights, ally and opponent summary cards, total champion contribution tables, individual champions, matchups (head-to-head or all role pairs), duos and scaling. The focus tabs let you inspect or change a champion's role. Matchups, Duos, Champions, Insights and Pick Guide follow the selected side. Scaling compares both teams. The red, blue and white bars show the current lineup's physical, magic and true damage shares. Preview a recommendation to include it in analysis only. The sidebars stay on the actual draft. Live draft changes clear previews. Pair impact is the adjusted winrate relative to 50% after accounting for individual strength, not the raw pair winrate. Pair game counts average the two reported directions.
 
 Draft Analysis → Insights flags damage skew, solo matchups, bot synergy, difficult drafts and early-to-late scaling for the selected side. These are provisional while the teams are incomplete. Previewing a pick also updates the insights.
 
@@ -87,11 +89,11 @@ Slint embeds Oswald and Open Sans from `apps/frontend/public/fonts/` at build ti
 From `native/`, put v5 `current-patch.json` and `30-days.json` in `target/`. Optional `champion.json`, sprite sheets and `<champion id>.jpg` splash files go alongside them. Use the same assets for each comparison. No League connection is required.
 
 ```sh
-cargo test --locked --offline --release --target-dir target/phase2 --bin draftgap-native visual_baseline -- --ignored --nocapture
+DRAFTGAP_VISUAL_DIR=target/visual/review-01 cargo test --locked --offline --release --target-dir target/phase2 --bin draftgap-native visual_baseline -- --ignored --nocapture
 cargo test --locked --offline --release --target-dir target/phase2 --bin draftgap-native search_refresh -- --ignored --nocapture
 ```
 
-The first test replaces `target/visual/current/<width>x<height>/*.png` at 1× scale. Copy `current` to a separate baseline directory before changing visuals. Compare empty, Mid search, Ahri, Ahri vs Zed, options, analysis, settings, full draft (Garen/Lee Sin/Ahri/Ashe/Thresh vs Darius/Vi/Zed/Jinx/Leona), synthetic live hover and unavailable states. Missing optional art is not a rendering regression.
+Use `sh` and a fresh `DRAFTGAP_VISUAL_DIR` for each run. The first test writes `<width>x<height>/*.png` at 1× scale and refuses to overwrite existing captures. Include scrolled sorts, base-off and post-game views, the 35+ minute breakdown and full champion report in the review. Compare empty, Mid search, Ahri, Ahri vs Zed, options, analysis, settings, full draft (Garen/Lee Sin/Ahri/Ashe/Thresh vs Darius/Vi/Zed/Jinx/Leona), synthetic live hover and unavailable states. Missing optional art is not a rendering regression.
 
 Run each benchmark separately on an idle machine. Redraw times measure seven forced full software frames after warmup at 1220×790, excluding PNG encoding. Search measures seven batches of 120 model refreshes, not displayed frames. Neither measures desktop launch time, idle CPU, RAM or actual Windows DPI behavior.
 

@@ -4170,6 +4170,28 @@ mod tests {
         }
         assert_eq!(snapshot(&w), ahri_from_ally);
 
+        // A report can include a hypothetical pick without changing the actual-team page.
+        w.set_preview_key("222".into());
+        w.set_preview_slot(3);
+        w.set_query("jin".into());
+        w.set_filter(3);
+        w.set_expanded_matchups(true);
+        board.borrow_mut().render(&w);
+        w.invoke_sort_overview(4, 2);
+        w.invoke_inspect(true, w.get_matchups().row_data(0).unwrap().opponent, false);
+        assert!(w.get_report_open() && w.get_trial_enemy());
+        assert_eq!(w.get_trial_pick().key, "222");
+        w.invoke_close_reports();
+        assert_eq!(w.get_preview_key(), "222");
+        assert!(w.get_opponent() && w.get_expanded_matchups());
+        assert_eq!(w.get_query(), "jin");
+        assert_eq!(w.get_filter(), 3);
+        assert_eq!(w.get_overview_sort_col().row_data(4), Some(2));
+        assert_eq!(snapshot(&w), ahri_from_ally);
+        w.invoke_sort_overview(4, 2);
+        w.invoke_sort_overview(4, 2);
+        w.set_expanded_matchups(false);
+
         // 2. Full fixture: Garen/LeeSin/Ahri/Ashe/Thresh vs Darius/Vi/Zed/Jinx/Leona.
         let full_allies = ["86", "64", "103", "22", "412"];
         let full_enemies = ["122", "254", "238", "222", "89"];
@@ -4239,22 +4261,89 @@ mod tests {
         assert_eq!(snapshot(&w), canonical);
 
         screen.set_size(PhysicalSize::new(980, 635));
-        click_at(&w, &screen, 720., 250.);
-        let contribution_y = w.get_overview_scroll_y();
-        assert!(contribution_y < -200.);
-        w.set_overview_scroll_y(0.);
-        w.window()
-            .dispatch_event(platform::WindowEvent::KeyPressed {
-                text: platform::Key::Return.into(),
-            });
-        w.window()
-            .dispatch_event(platform::WindowEvent::KeyReleased {
-                text: platform::Key::Return.into(),
-            });
-        assert_eq!(w.get_overview_scroll_y(), contribution_y);
-        w.set_overview_scroll_y(0.);
-        click_at(&w, &screen, 400., 330.);
-        assert!(w.get_overview_scroll_y() < contribution_y);
+        let press = |key: platform::Key| {
+            let text: SharedString = key.into();
+            w.window()
+                .dispatch_event(platform::WindowEvent::KeyPressed { text: text.clone() });
+            w.window()
+                .dispatch_event(platform::WindowEvent::KeyReleased { text });
+        };
+        let click = |x, y| click_at(&w, &screen, x, y);
+        click(615., 386.);
+        assert!(w.get_overview_help());
+        press(platform::Key::Return);
+        assert!(!w.get_overview_help());
+        click(751., 386.);
+        assert!(w.get_expanded_insights());
+        press(platform::Key::Return);
+        assert!(!w.get_expanded_insights());
+
+        // Exercise the actual buttons on both rows, including the stacked enemy targets.
+        for (column, x) in [255., 405., 560., 720.].into_iter().enumerate() {
+            let mut ally_y = 0.;
+            for y in [250., 330.] {
+                click(x, y);
+                let position = w.get_overview_scroll_y();
+                assert!(position < -200., "metric {column} at {y}");
+                assert!(
+                    [
+                        w.get_expanded_champions(),
+                        w.get_expanded_matchups(),
+                        w.get_expanded_duos(),
+                        w.get_expanded_contributions()
+                    ][column]
+                );
+                if y == 250. {
+                    ally_y = position;
+                } else if column == 1 {
+                    assert_eq!(position, ally_y);
+                } else {
+                    assert!(position < ally_y, "opponent column {column}");
+                }
+                w.set_overview_scroll_y(0.);
+                press(platform::Key::Return);
+                assert_eq!(w.get_overview_scroll_y(), position);
+                w.set_overview_scroll_y(0.);
+            }
+        }
+        click(405., 250.);
+        let position = w.get_overview_scroll_y();
+        click(750., 180.);
+        assert!(!w.get_expanded_matchups());
+        assert_eq!(w.get_overview_scroll_y(), position);
+        press(platform::Key::Return);
+        assert!(w.get_expanded_matchups());
+        assert_eq!(w.get_overview_scroll_y(), position);
+        assert_eq!(w.get_matchups().row_count(), 5);
+        click(270., 244.);
+        assert_eq!(w.get_report_pick().key, "86");
+        let report = w.get_report();
+        w.invoke_decompose(report.lines.row_data(0).unwrap().reading);
+        press(platform::Key::Escape);
+        assert!(!w.get_reading_open() && w.get_report_open());
+        press(platform::Key::Escape);
+        assert!(!w.get_report_open() && w.get_analysis());
+        assert_eq!(w.get_overview_scroll_y(), position);
+        press(platform::Key::Return);
+        assert!(!w.get_expanded_matchups(), "return focus to the disclosure");
+        click(762., 244.);
+        assert!(w.get_reading_open());
+        press(platform::Key::Escape);
+        assert_eq!(w.get_overview_scroll_y(), position);
+        let weak = w.as_weak();
+        let state = board.clone();
+        w.on_refresh(move || state.borrow_mut().render(&weak.unwrap()));
+        click(667., 180.);
+        assert!(!w.get_head_to_head());
+        assert_eq!(w.get_matchups().row_count(), 25);
+        let all_total = w.get_matchup_footer().ally_rate;
+        click(750., 180.);
+        assert!(w.get_expanded_matchups());
+        assert_eq!(w.get_overview_scroll_y(), position);
+        assert_eq!(w.get_matchup_footer().ally_rate, all_total);
+        click(570., 180.);
+        assert!(w.get_head_to_head());
+        assert_eq!(w.get_matchups().row_count(), 5);
         w.set_overview_scroll_y(0.);
 
         w.set_category(4);
@@ -4275,13 +4364,6 @@ mod tests {
                 assert!(point.roles.iter().all(|row| row.effect.ends_with(" pp")));
             }
         }
-        let press = |key: platform::Key| {
-            let text: SharedString = key.into();
-            w.window()
-                .dispatch_event(platform::WindowEvent::KeyPressed { text: text.clone() });
-            w.window()
-                .dispatch_event(platform::WindowEvent::KeyReleased { text });
-        };
         assert!(!w.get_scale_champions());
         assert!(w.get_scale_takeaway().contains("min"));
         click_at(&w, &screen, 315., 435.);
@@ -4439,6 +4521,11 @@ mod tests {
         b.render(&w);
         let base = w.get_ally_summary().row_data(0).unwrap();
         assert_eq!(base.rate, "Off");
+        w.set_expanded_champions(false);
+        w.set_overview_scroll_y(0.);
+        click(255., 250.);
+        assert!(!w.get_expanded_champions());
+        assert_eq!(w.get_overview_scroll_y(), 0.);
         assert!(!base.available && base.jump_target == -1);
         assert_eq!(w.get_ally_champions().row_count(), 0);
         assert_eq!(w.get_ally_duo_footer().rate, canonical.ally_summary[2]);
@@ -4723,6 +4810,9 @@ mod tests {
         assert_eq!(w.get_ally_duos().row_count(), 10);
         assert_eq!(w.get_enemy_duos().row_count(), 10);
         capture("analysis-overview-full");
+        w.set_overview_help(true);
+        capture("analysis-help");
+        w.set_overview_help(false);
         let icons = std::mem::take(&mut board.icons);
         let art = std::mem::take(&mut board.art);
         board.render(&w);
@@ -4849,6 +4939,16 @@ mod tests {
             assert!(curve.row_data(4).unwrap().valid);
         }
         capture("analysis-scaling-full-35-plus");
+        // Simulate one missing time sample in the presentation model only.
+        let complete = w.get_ally_curve();
+        let mut sparse: Vec<_> = complete.iter().collect();
+        sparse[2].valid = false;
+        sparse[2].label = "—".into();
+        w.set_ally_curve(model(sparse));
+        w.set_scale_bucket(2);
+        capture("analysis-scaling-gap");
+        w.set_ally_curve(complete);
+        w.set_scale_bucket(4);
         w.set_scale_champions(true);
         capture("analysis-scaling-champions");
         w.set_scale_champions(false);

@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" width="1440" height="900" role="img" aria-labelledby="title desc">
+  <title id="title">DraftGap+ · Scaling comparison for the actual draft</title>
+  <desc id="desc">Current team index versus proposed average pick winrate, over five game durations. Ally peaks at 20–25 minutes. Opponent is above its usual strength after 30 minutes. Neither measure predicts the result of a game.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#112337"/><stop offset="1" stop-color="#080f1d"/></linearGradient>
+    <style>
+      text{font-family:'Segoe UI',Arial,sans-serif;fill:#f2f6ff;font-size:18px;font-variant-numeric:tabular-nums}
+      .muted{fill:#adbed3}.ally{fill:#55e2d1}.opp{fill:#ff9b83}.gold{fill:#ffda89}
+      .tag{font-size:15px;letter-spacing:2px;font-weight:700}.head{font-size:30px;font-weight:650}
+      .axis text{fill:#b7c8dc;font-size:16px}.row text{fill:inherit;font-size:19px;font-weight:600}
+      .grid{stroke:#304259;fill:none}.trend{fill:none;stroke-width:4;stroke-linejoin:round;stroke-linecap:round}
+    </style>
+    <g id="a"><circle r="6.5" fill="#55e2d1" stroke="#102033" stroke-width="2"/></g>
+    <g id="o"><path d="M0 -9 9 0 0 9 -9 0Z" fill="#ff9b83" stroke="#102033" stroke-width="2"/></g>
+    <g id="panel">
+      <rect width="668" height="600" rx="20" fill="#122237" stroke="#34465d"/>
+      <rect x="97" y="148" width="538" height="248" rx="10" fill="#0d1b2e"/>
+      <path class="grid" d="M97 176H635 M97 224H635 M97 320H635 M97 368H635 M25 448H643 M25 534H643"/>
+      <path stroke="#293b50" stroke-dasharray="2 5" d="M134 148V396 M250 148V396 M366 148V396 M482 148V396 M598 148V396"/>
+      <g class="axis" text-anchor="middle">
+        <text x="50" y="427">min</text><text x="134" y="427">0–20</text><text x="250" y="427">20–25</text><text x="366" y="427">25–30</text><text x="482" y="427">30–35</text><text x="598" y="427">35+</text>
+      </g>
+      <use href="#a" x="30" y="472"/><text x="44" y="478" class="ally">Ally</text>
+      <use href="#o" x="30" y="507"/><text x="44" y="513" class="opp">Opp.</text>
+    </g>
+  </defs>
+  <rect width="1440" height="900" fill="url(#bg)"/>
+  <text x="40" y="41" class="tag muted">DRAFTGAP+   /   G6   /   OWNER REVIEW</text>
+  <text x="38" y="97" style="font-size:46px;font-weight:700">Scaling by game duration</text>
+  <rect x="40" y="120" width="166" height="32" rx="16" fill="#223b53"/><text x="123" y="142" text-anchor="middle" class="tag">ACTUAL DRAFT</text>
+  <text x="224" y="143" class="muted">5 vs 5   ·   30-day sample   ·   26 Dec 2026</text>
+  <use href="#a" x="781" y="60"/><text x="801" y="66" class="ally" font-weight="600">Ally</text>
+  <text x="918" y="66">Garen   /   Lee Sin   /   Ahri   /   Ashe   /   Thresh</text>
+  <use href="#o" x="781" y="99"/><text x="801" y="105" class="opp" font-weight="600">Opponent</text>
+  <text x="918" y="105">Darius   /   Vi   /   Zed   /   Jinx   /   Leona</text>
+  <text x="774" y="143" class="gold">Different vertical scales. Neither chart shows team win odds.</text>
+  <g transform="translate(40 178)">
+    <use href="#panel"/>
+    <text x="28" y="35" class="tag ally">A   /   CURRENT</text>
+    <text x="28" y="75" class="head">Team scaling index</text>
+    <text x="28" y="105" class="muted">Subtract each pick’s usual role rating from its duration rating.</text>
+    <text x="28" y="129" class="muted">Sum the five differences, then convert once to the index.</text>
+    <g class="axis" text-anchor="end">
+      <text x="83" y="182">54%</text><text x="83" y="230">52%</text><text x="83" y="278">50%</text><text x="83" y="326">48%</text><text x="83" y="374">46%</text>
+    </g>
+    <path d="M97 272H635" stroke="#bacbe1" stroke-width="2" stroke-dasharray="7 6"/>
+    <polyline class="trend" stroke="#55e2d1" points="134,349.58 250,202.13 366,243.77 482,295.59 598,305.57"/>
+    <polyline class="trend" stroke="#ff9b83" points="134,394.48 250,301.83 366,285.89 482,225.75 598,219.11"/>
+    <use href="#a" x="134" y="349.58"/><use href="#a" x="250" y="202.13"/><use href="#a" x="366" y="243.77"/><use href="#a" x="482" y="295.59"/><use href="#a" x="598" y="305.57"/>
+    <use href="#o" x="134" y="394.48"/><use href="#o" x="250" y="301.83"/><use href="#o" x="366" y="285.89"/><use href="#o" x="482" y="225.75"/><use href="#o" x="598" y="219.11"/>
+    <g class="row ally" text-anchor="middle"><text x="134" y="478">46.77%</text><text x="250" y="478">52.91%</text><text x="366" y="478">51.18%</text><text x="482" y="478">49.02%</text><text x="598" y="478">48.60%</text></g>
+    <g class="row opp" text-anchor="middle"><text x="134" y="513">44.90%</text><text x="250" y="513">48.76%</text><text x="366" y="513">49.42%</text><text x="482" y="513">51.93%</text><text x="598" y="513">52.20%</text></g>
+    <path d="M28 566H72" stroke="#bacbe1" stroke-width="2" stroke-dasharray="7 6"/>
+    <text x="86" y="572">50.00% = usual strength for either side</text>
+  </g>
+  <g transform="translate(732 178)">
+    <use href="#panel"/>
+    <text x="28" y="35" class="tag gold">B   /   PROPOSAL ONLY</text>
+    <text x="28" y="75" class="head">Avg pick winrate</text>
+    <text x="28" y="105" class="muted">Average the five adjusted duration rates, one vote per pick.</text>
+    <text x="28" y="129" class="muted">Compare each side with its own mean 30-day role winrate.</text>
+    <g class="axis" text-anchor="end">
+      <text x="83" y="182">51.2%</text><text x="83" y="230">50.8%</text><text x="83" y="278">50.4%</text><text x="83" y="326">50.0%</text><text x="83" y="374">49.6%</text>
+    </g>
+    <path d="M97 270.89H635" stroke="#55e2d1" stroke-width="2" stroke-dasharray="8 6"/>
+    <path d="M97 275.23H635" stroke="#ff9b83" stroke-width="2" stroke-dasharray="8 6" stroke-dashoffset="7"/>
+    <polyline class="trend" stroke="#55e2d1" points="134,348.43 250,200.99 366,242.69 482,294.43 598,304.40"/>
+    <polyline class="trend" stroke="#ff9b83" points="134,397.68 250,305.05 366,289.11 482,228.96 598,222.31"/>
+    <use href="#a" x="134" y="348.43"/><use href="#a" x="250" y="200.99"/><use href="#a" x="366" y="242.69"/><use href="#a" x="482" y="294.43"/><use href="#a" x="598" y="304.40"/>
+    <use href="#o" x="134" y="397.68"/><use href="#o" x="250" y="305.05"/><use href="#o" x="366" y="289.11"/><use href="#o" x="482" y="228.96"/><use href="#o" x="598" y="222.31"/>
+    <g class="row ally" text-anchor="middle"><text x="134" y="478">49.76%</text><text x="250" y="478">50.99%</text><text x="366" y="478">50.64%</text><text x="482" y="478">50.21%</text><text x="598" y="478">50.13%</text></g>
+    <g class="row opp" text-anchor="middle"><text x="134" y="513">49.35%</text><text x="250" y="513">50.12%</text><text x="366" y="513">50.26%</text><text x="482" y="513">50.76%</text><text x="598" y="513">50.81%</text></g>
+    <text x="28" y="572" class="muted">30-day baselines</text>
+    <path d="M202 566H245" stroke="#55e2d1" stroke-width="2" stroke-dasharray="8 6"/><text x="255" y="572" class="ally">Ally 50.41%</text>
+    <path d="M399 566H442" stroke="#ff9b83" stroke-width="2" stroke-dasharray="8 6"/><text x="452" y="572" class="opp">Opponent 50.37%</text>
+  </g>
+  <text x="40" y="827" style="font-size:24px;font-weight:600">Ally peaks at 20–25 minutes. From 30 minutes on, only Opponent is above its baseline.</text>
+  <text x="40" y="867" class="muted">1,000-game prior: role rates adjust toward 50%, then duration rates toward the role rate. Both charts use unrounded inputs.</text>
+</svg>

@@ -370,13 +370,6 @@ slint::slint! {
             hit := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.sort(root.column); } }
         }
     }
-    component OverviewScroll inherits ScrollView {
-        in property <int> requested-section: -1;
-        callback apply-jump();
-        // External navigation can arrive before the conditional view exists.
-        init => { if root.requested-section >= 0 { root.apply-jump(); } }
-        changed requested-section => { if root.requested-section >= 0 { root.apply-jump(); } }
-    }
     component OverviewHeading inherits HorizontalLayout {
         in property <string> title;
         in property <bool> has-more;
@@ -1122,7 +1115,9 @@ slint::slint! {
         function begin-modal() {
             if !root.report-open && !root.reading-open {
                 root.report-search = root.draft-search-focused || (root.card-menu && root.restore-search);
-                root.hint-index = -1; root.hover-note = ""; keys.focus();
+                root.hint-index = -1; root.hover-note = "";
+                // The modal shortcut guard consumes keys; keep the analysis control focused for Escape.
+                if !root.analysis { keys.focus(); }
             }
         }
         public function decompose(sample: Reading) {
@@ -1151,7 +1146,7 @@ slint::slint! {
         public function close-reports() {
             if !root.report-open && !root.reading-open { return; }
             root.reading-open = false; root.report-open = false;
-            if root.report-search && !root.analysis { root.focus-search(); } else { keys.focus(); }
+            if !root.analysis { if root.report-search { root.focus-search(); } else { keys.focus(); } }
         }
         function dismiss() {
             if root.reading-open && root.report-open { root.reading-open = false; }
@@ -1193,20 +1188,7 @@ slint::slint! {
         in-out property <bool> expanded-duos;
         in-out property <bool> expanded-champions;
         in-out property <bool> expanded-contributions;
-        property <bool> overview-help;
-        property <int> pending-overview: -1;
-        public function jump-overview(index: int) {
-            if index < 0 || index > 3 { return; }
-            let card = index == 0 ? 3 : index - 1;
-            if root.ally-summary.length > card && root.enemy-summary.length > card
-                && !root.ally-summary[card].available && !root.enemy-summary[card].available { return; }
-            if index == 0 { root.expanded-contributions = true; }
-            else if index == 1 && !root.ignore-winrates { root.expanded-champions = true; }
-            else if index == 2 { root.expanded-matchups = true; }
-            else if index == 3 { root.expanded-duos = true; }
-            else { return; }
-            root.pending-overview = index;
-        }
+        in-out property <bool> overview-help;
         in property <[Insight]> insights-good;
         in property <[Insight]> insights-bad;
         in property <int> dodge-state;
@@ -1578,13 +1560,14 @@ slint::slint! {
                         if root.category >= 0 && root.focus-key != "" : Label { height: 19px; font-size: 12px; color: Theme.muted;
                             text: root.live ? "Local only · Choosing a filled role swaps picks. Reset roles restores this team’s assignments." : "Choose a role to move this pick. Choosing a filled role swaps the two champions.";
                         }
-                        if root.category >= 0 : HorizontalLayout {
+                        // Give expanded role details the metric strip's space on short screens.
+                        if root.category == 5 || (root.category == 4 && (!root.scale-champions || root.height >= 750px)) : HorizontalLayout {
                             height: 80px; spacing: 5px;
                             for metric[i] in root.metrics : Rectangle {
                                 preferred-width: 0px; horizontal-stretch: 1;
                                 background: i == 3 ? root.team-color.with-alpha(0.12) : Theme.primary;
                                 VerticalLayout { alignment: center; spacing: 2px;
-                                    Label { text: metric.title.to-uppercase(); horizontal-alignment: center; color: Theme.muted; font-size: Theme.normal; }
+                                    Label { text: (i == 1 || i == 2 ? (root.category == 5 || root.focus-key != "" ? "PICK " : "TEAM ") : "") + metric.title.to-uppercase(); horizontal-alignment: center; color: Theme.muted; font-size: Theme.normal; }
                                     Label { text: metric.rate == "" ? metric.value : metric.rate; horizontal-alignment: center; font-size: 28px; font-weight: 600;
                                         color: metric.rate == "" ? Theme.muted : Theme.rating(metric.winrate); }
                                 }
@@ -1602,30 +1585,33 @@ slint::slint! {
                                 active: root.category == -1; accent: Theme.secondary; press => {root.show-category(-1);}
                             }
                         }
-                        if root.category == -1 : overview-scroll := OverviewScroll {
+                        if root.category == -1 : overview-scroll := ScrollView {
                             vertical-stretch: 1;
                             content-y <=> root.overview-scroll-y;
                             property <length> avail-width: root.width * 4 / 6 - 44px;
                             property <bool> pair-contributions: avail-width >= (root.ignore-winrates ? 860px : 980px);
                             property <bool> pair-champions: avail-width >= 660px;
                             property <bool> pair-duos: avail-width >= 850px;
-                            requested-section: root.pending-overview;
-                            function jump-to(section: int) {
-                                root.jump-overview(section);
-                                overview-scroll.apply-jump();
-                            }
-                            apply-jump => {
-                                let section = root.pending-overview;
-                                if section < 0 { return; }
-                                root.pending-overview = -1;
-                                if section == 1 && root.ignore-winrates { return; }
+                            function jump-to(section: int, enemy: bool) {
+                                if section == 0 { root.expanded-contributions = true; }
+                                else if section == 1 && !root.ignore-winrates { root.expanded-champions = true; }
+                                else if section == 2 { root.expanded-matchups = true; }
+                                else if section == 3 { root.expanded-duos = true; }
+                                else { return; }
+                                // In stacked layouts reveal the selected team's rows, not just its heading.
                                 let target = section == 0 ? contributions-section.y
                                     : section == 1 ? champions-section.y
                                     : section == 2 ? matchups-section.y
                                     : duos-section.y;
+                                let stacked = section == 0 ? !overview-scroll.pair-contributions
+                                    : section == 1 ? !overview-scroll.pair-champions
+                                    : section == 3 && !overview-scroll.pair-duos;
+                                let extent = section == 0 ? contributions-section.height
+                                    : section == 1 ? champions-section.height : duos-section.height;
+                                let offset = enemy && stacked ? max(0px, extent - overview-scroll.visible-height) : 0px;
                                 let max-scroll = max(0px, overview-content.height - overview-scroll.visible-height);
                                 root.overview-overflow = max-scroll;
-                                root.overview-scroll-y = -clamp(target, 0px, max-scroll);
+                                root.overview-scroll-y = -clamp(target + offset, 0px, max-scroll);
                             }
                             overview-content := VerticalLayout {
                                 spacing: 8px;
@@ -1646,18 +1632,19 @@ slint::slint! {
                                         }
                                     }
                                 }
+                                // Keep metric focus when sorting replaces the summary models.
                                 HorizontalLayout { height: 68px; spacing: 6px;
-                                    for metric[i] in root.ally-summary : OverviewMetricCard {
+                                    for i in 4 : OverviewMetricCard {
                                         wide: root.width >= 1200px;
-                                        metric: metric; kind: i; team-label: "ALLY"; accent: Theme.ally;
-                                        jump(section) => { overview-scroll.jump-to(section); }
+                                        metric: root.ally-summary[i]; kind: i; team-label: "ALLY"; accent: Theme.ally;
+                                        jump(section) => { overview-scroll.jump-to(section, false); }
                                     }
                                 }
                                 HorizontalLayout { height: 68px; spacing: 6px;
-                                    for metric[i] in root.enemy-summary : OverviewMetricCard {
+                                    for i in 4 : OverviewMetricCard {
                                         wide: root.width >= 1200px;
-                                        metric: metric; kind: i; team-label: "OPPONENT"; accent: Theme.opponent;
-                                        jump(section) => { overview-scroll.jump-to(section); }
+                                        metric: root.enemy-summary[i]; kind: i; team-label: "OPPONENT"; accent: Theme.opponent;
+                                        jump(section) => { overview-scroll.jump-to(section, true); }
                                     }
                                 }
                                 VerticalLayout {
@@ -1791,7 +1778,7 @@ slint::slint! {
                             vertical-stretch: 1;
                             VerticalLayout {
                                 ScalingChart {
-                                    height: max(root.scale-champions ? 444px : 320px, scale-scroll.visible-height);
+                                    height: max(root.scale-champions ? 424px : 320px, scale-scroll.visible-height);
                                     bucket <=> root.scale-bucket; champions <=> root.scale-champions;
                                     takeaway: root.scale-takeaway;
                                     draft-context: root.preview-title == "" ? "Actual draft" : (root.opponent ? "Opponent · " : "Ally · ") + root.preview-title;

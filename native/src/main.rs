@@ -9,6 +9,8 @@ mod header;
 mod recorder;
 mod settings;
 mod ui;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod updater;
 use data::Data;
 use draftgap_native::{
     draft::{self, Team},
@@ -1456,6 +1458,10 @@ impl Board {
         if disabled {
             w.set_connection("Disabled".into());
         }
+        w.set_update_blocked(matches!(
+            self.event,
+            None | Some(Event::Draft { .. } | Event::InGame)
+        ));
         w.set_live(!disabled && matches!(self.event, Some(Event::Draft { .. })));
         if !w.get_live() {
             self.grid_favorites.clear();
@@ -2250,6 +2256,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         move |ids| pickable_sender.send(Message::Pickable(ids)),
         move |favorites| favorites_sender.send(Message::GridFavorites(favorites)),
     );
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let update = updater::start(&window);
     #[cfg(windows)]
     let result = desktop::run(&window, activation);
     #[cfg(not(windows))]
@@ -2265,7 +2273,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .join()
             .map_err(|_| "Settings writer stopped unexpectedly")?;
     }
-    Ok(result?)
+    result?;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if let Ok(staged) = update.try_recv() {
+        staged.finish();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2759,6 +2772,38 @@ mod tests {
     }
 
     #[test]
+    fn update_menu_and_consent_are_separate_at_minimum_size() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        setup_header(&w);
+        w.set_windows_desktop(true);
+        w.set_ready(true);
+        w.set_update_blocked(false);
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(980, 635));
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let check = actions.clone();
+        w.on_check_update(move || check.borrow_mut().push("check"));
+        let later = actions.clone();
+        w.on_dismiss_update(move || later.borrow_mut().push("later"));
+        let install = actions.clone();
+        w.on_install_update(move || install.borrow_mut().push("install"));
+        let click = |x, y| click_at(&w, &screen, x, y);
+        click(958., 30.);
+        click(860., 523.);
+        assert_eq!(*actions.borrow(), ["check"]);
+        w.set_update_status(
+            "DraftGap+ 1.0.0-dev.2 available. Close League before updating.".into(),
+        );
+        w.set_update_offered(true);
+        click(925., 82.);
+        assert_eq!(*actions.borrow(), ["check", "later"]);
+        click(770., 82.);
+        assert_eq!(*actions.borrow(), ["check", "later", "install"]);
+    }
+
+    #[test]
     fn analysis_controls_at_minimum_width() {
         let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
@@ -3106,6 +3151,25 @@ mod tests {
                 next: next_ally_role.map(|r| r as i64),
                 ..Default::default()
             },
+        }
+    }
+
+    #[test]
+    fn defer_updates_until_initial_sync_and_outside_live_sessions() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        let mut board = Board::default();
+        board.render(&w);
+        assert!(w.get_update_blocked());
+        for (event, blocked) in [
+            (Event::Lobby, false),
+            (select_event(None), true),
+            (Event::InGame, true),
+            (Event::Offline, false),
+        ] {
+            board.receive(&w, Message::League(event));
+            assert_eq!(w.get_update_blocked(), blocked);
         }
     }
 

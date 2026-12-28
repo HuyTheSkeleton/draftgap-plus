@@ -1039,6 +1039,16 @@ slint::slint! {
         public function focus-search() { root.search-request += 1; }
         public function focus-draft() { keys.focus(); }
         property <int> menu-index;
+        property <int> menu-count: root.sites.length + (root.windows-desktop ? 6 : 5);
+        in-out property <string> update-status;
+        in-out property <bool> update-offered;
+        in property <bool> update-blocked: true;
+        in-out property <int> update-job;
+        in-out property <bool> update-working;
+        changed update-blocked => { if root.update-blocked && root.update-working { root.dismiss-update(); } }
+        callback check-update();
+        callback install-update();
+        callback dismiss-update();
         function open-settings() {
             root.restore-search = root.draft-search-focused;
             root.settings-open = true;
@@ -1052,7 +1062,8 @@ slint::slint! {
             else if index == root.sites.length + 1 { root.open-link("mailto:vigovlugt+draftgap@gmail.com"); }
             else if index == root.sites.length + 2 { root.open-link("https://leagueofitems.com"); }
             else if index == root.sites.length + 3 { root.open-link("https://www.buymeacoffee.com/vigovlugt"); }
-            else { root.shortcuts-open = true; keys.focus(); }
+            else if index == root.sites.length + 4 { root.shortcuts-open = true; keys.focus(); }
+            else { root.check-update(); }
         }
         function close-settings() {
             // A settings change may reorder or remove the highlighted suggestion.
@@ -1384,8 +1395,8 @@ slint::slint! {
             }
             if root.options-open {
                 if event.text == Key.Escape { root.options-open = false; }
-                else if event.text == Key.DownArrow { root.menu-index = mod(root.menu-index + 1, root.sites.length + 5); }
-                else if event.text == Key.UpArrow { root.menu-index = mod(root.menu-index + root.sites.length + 4, root.sites.length + 5); }
+                else if event.text == Key.DownArrow { root.menu-index = mod(root.menu-index + 1, root.menu-count); }
+                else if event.text == Key.UpArrow { root.menu-index = mod(root.menu-index + root.menu-count - 1, root.menu-count); }
                 else if event.text == Key.Return && !event.repeat { root.choose-option(root.menu-index); }
                 return accept;
             }
@@ -1487,6 +1498,14 @@ slint::slint! {
                         width: 32px; accessible-label: "Options"; active: root.options-open;
                         press => { root.menu-index = root.site-index; root.options-open = true; keys.focus(); };
                     }
+                }
+            }
+            if root.update-status != "" && !root.update-blocked : Rectangle {
+                height: 42px; background: Theme.surface;
+                HorizontalLayout { padding: 4px; padding-left: 12px; spacing: 8px;
+                    Label { horizontal-stretch: 1; text: root.update-status; font-size: Theme.small; }
+                    if root.update-offered : SettingButton { width: 190px; active: true; caption: "Update and restart"; press => { root.install-update(); } }
+                    SettingButton { width: 100px; caption: root.update-offered ? "Later" : root.update-working ? "Cancel" : "Dismiss"; press => { root.dismiss-update(); } }
                 }
             }
             HorizontalLayout {
@@ -2211,7 +2230,7 @@ slint::slint! {
         if root.options-open : Rectangle {
             TouchArea { clicked => { root.options-open = false; } }
             Rectangle {
-                x: parent.width - self.width - 8px; y: 56px; width: 248px; height: 456px;
+                x: parent.width - self.width - 8px; y: 56px; width: 248px; height: root.windows-desktop ? 496px : 456px;
                 background: Theme.primary; border-width: 1px; border-color: Theme.border; border-radius: 5px;
                 TouchArea {}
                 VerticalLayout {
@@ -2238,6 +2257,9 @@ slint::slint! {
                     FlatAction { caption: "Keyboard shortcuts · F1";
                         background: self.hovered || root.menu-index == root.sites.length + 4 ? Theme.surface : transparent;
                         press => { root.choose-option(root.sites.length + 4); } }
+                    if root.windows-desktop : FlatAction { caption: "Check for updates";
+                        background: self.hovered || root.menu-index == root.sites.length + 5 ? Theme.surface : transparent;
+                        press => { root.choose-option(root.sites.length + 5); } }
                 }
             }
         }

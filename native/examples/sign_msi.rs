@@ -45,6 +45,13 @@ fn main() {
         "release" => {
             let public =
                 option_env!("NATIVE_ED25519_PUBLIC_KEY").expect("missing pinned public key");
+            if Version::parse(VERSION).unwrap().pre.is_empty() {
+                assert_eq!(
+                    public,
+                    updates::NATIVE_PUBLIC_KEY,
+                    "app and release pins differ"
+                );
+            }
             let seed = STANDARD
                 .decode(env::var("NATIVE_ED25519_SEED").expect("missing signing seed"))
                 .expect("invalid signing seed");

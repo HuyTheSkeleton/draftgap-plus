@@ -359,6 +359,18 @@ fn game_running() -> bool {
     false
 }
 
+/// Updates must also be safe with LCU disabled, disconnected or between events.
+#[cfg(windows)]
+pub fn clear_for_update() -> bool {
+    [
+        "LeagueClientUx.exe",
+        "LeagueClient.exe",
+        "League of Legends.exe",
+    ]
+    .iter()
+    .all(|name| process_running(name) == Some(false))
+}
+
 #[cfg(windows)]
 fn process_running(name: &str) -> Option<bool> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};

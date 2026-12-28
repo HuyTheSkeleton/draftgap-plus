@@ -3,6 +3,9 @@ use ring::{digest, signature};
 use semver::Version;
 use serde::Deserialize;
 
+/// Standard padded Base64 of the native Ed25519 public key, never the seed.
+pub const NATIVE_PUBLIC_KEY: &str = "";
+
 // Discovery only. Never treat a version comparison as authorization to install.
 #[derive(Deserialize)]
 #[serde(tag = "channel")]
@@ -43,14 +46,40 @@ pub fn verify_update(
     artifact: &[u8],
     trusted_key: &[u8; 32],
 ) -> Result<Version, VerificationError> {
+    let signed = verify_manifest(json, installed, trusted_key)?;
+    if STANDARD.encode(digest::digest(&digest::SHA256, artifact)) != signed.sha256 {
+        return Err(VerificationError::DigestMismatch);
+    }
+    Ok(signed.version)
+}
+
+/// Authenticate metadata before offering an update. Still requires verify_update on the MSI.
+pub fn verified_version(
+    json: &str,
+    installed: &Version,
+    key: &[u8; 32],
+) -> Result<Version, VerificationError> {
+    verify_manifest(json, installed, key).map(|signed| signed.version)
+}
+
+fn verify_manifest(
+    json: &str,
+    installed: &Version,
+    trusted_key: &[u8; 32],
+) -> Result<SignedRelease, VerificationError> {
     use VerificationError::*;
+    let signed: SignedRelease = serde_json::from_str(json).map_err(|_| InvalidManifest)?;
     let SignedRelease {
         channel,
         version,
         sha256,
         signature,
-    } = serde_json::from_str(json).map_err(|_| InvalidManifest)?;
-    if channel != "native-windows-x86_64" {
+    } = &signed;
+    if channel != "native-windows-x86_64"
+        || STANDARD
+            .decode(sha256)
+            .map_or(true, |hash| hash.len() != 32)
+    {
         return Err(InvalidManifest);
     }
     let message = format!("draftgap-update-v1\n{channel}\n{version}\n{sha256}");
@@ -61,10 +90,7 @@ pub fn verify_update(
     if !version.cmp_precedence(installed).is_gt() {
         return Err(NotNewer);
     }
-    if STANDARD.encode(digest::digest(&digest::SHA256, artifact)) != sha256 {
-        return Err(DigestMismatch);
-    }
-    Ok(version)
+    Ok(signed)
 }
 
 #[cfg(test)]

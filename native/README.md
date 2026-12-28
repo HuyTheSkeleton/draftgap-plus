@@ -1,6 +1,6 @@
 # DraftGap+ (Windows preview)
 
-This standalone Rust/Slint preview is separate from the Tauri app. It supports manual drafts and read-only Windows League champion select (locked picks, bans and optional hover analysis). It defaults to medium risk and a 7,500 weekly game threshold. Application updates are not yet implemented.
+This standalone Rust/Slint preview is separate from the Tauri app. It supports manual drafts and read-only Windows League champion select (locked picks, bans and optional hover analysis). It defaults to medium risk and a 7,500 weekly game threshold. Windows x64 builds support signed updates with explicit consent; this preview has no production key yet.
 
 ## Optional one-match diagnostic (Windows)
 
@@ -95,11 +95,15 @@ Use `sh` and a fresh `DRAFTGAP_VISUAL_DIR` for each run. The first test writes `
 
 Run each benchmark separately on an idle machine. Redraw times measure seven forced full software frames after warmup at 1220×790, excluding PNG encoding. Search measures seven batches of 120 model refreshes, not displayed frames. Neither measures desktop launch time, idle CPU, RAM or actual Windows DPI behavior.
 
-## Release boundary
+## Windows x64 updates
 
-See [Windows MSI packaging](packaging/README.md) for local builds, secret-free CI rehearsals and protected tag drafts. This workflow does not publish releases or enable automatic updates.
+Configured builds check in the background at startup at most once every six hours. **⋯ → Check for updates** bypasses the startup throttle. The check contacts GitHub, not League. No draft or settings data is sent. **Later** dismisses the offer. **Update and restart** downloads and verifies the package. Cancel during download to withdraw consent. Offers are hidden in observed champion select and games. Close League before updating: installation also requires a clear process snapshot, even with integration off. If deferred, check again after closing League.
 
-`src/updates.rs` separates version discovery from offline artifact verification. The verifier requires a trusted Ed25519 public key supplied independently of the manifest. No production key, network endpoint or installer is wired up.
+Stable discovery uses `https://github.com/HuyTheSkeleton/draftgap-plus/releases/latest/download/native-windows-x86_64.json` (GitHub's published, non-prerelease Latest). Only newer stable MSI-compatible `X.Y.Z` versions qualify. The app constructs `releases/download/native-vX.Y.Z/DraftGapPlus-X.Y.Z-windows-x86_64.msi` on that repository. No URL is accepted in release metadata. HTTPS checks use a 16 KiB manifest limit and a 128 MiB MSI limit. Without a pinned key the app makes no update requests.
+
+`src/updates.rs` authenticates metadata before offering and verifies the exact MSI before staging and again before handoff. A randomly named directory under `%LOCALAPPDATA%\DraftGapPlus` holds the temporary MSI. After normal UI/tray shutdown and settings flush, an embedded Windows PowerShell helper takes a read lock, checks the verified digest, waits for process exit, rechecks League and runs Windows Installer without forcing a reboot. Only exit 0 relaunches the installed app. If cancelled, reopen from Start; if a reboot is required, restart Windows first. On failure retry or repair with the previous trusted installer. The MSI transaction handles rollback. Do not uninstall first.
+
+See [Windows MSI packaging and private upgrade rehearsal](packaging/README.md) for key provisioning and a two-build test. The packaging workflow does not publish releases.
 
 The JSON manifest uses `channel` (`native-windows-x86_64`), `version` (SemVer), `sha256` and `signature` (both standard padded Base64). Sign the UTF-8 bytes of `draftgap-update-v1\n{channel}\n{version}\n{sha256}` with LF separators and no trailing newline. Only strictly newer versions qualify; build metadata does not affect precedence.
 

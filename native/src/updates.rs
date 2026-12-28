@@ -4,7 +4,7 @@ use semver::Version;
 use serde::Deserialize;
 
 /// Standard padded Base64 of the native Ed25519 public key, never the seed.
-pub const NATIVE_PUBLIC_KEY: &str = "";
+pub const NATIVE_PUBLIC_KEY: &str = "SwJD9gClpM6aHs0HyIamiFPK5o7FRQ6GSsNvch9+010=";
 
 // Discovery only. Never treat a version comparison as authorization to install.
 #[derive(Deserialize)]

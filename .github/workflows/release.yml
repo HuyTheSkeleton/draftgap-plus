@@ -3,12 +3,11 @@ permissions:
   contents: write
 
 on:
-  push:
-    tags:
-      - "v*" # This triggers only when you push a tag like v1.0, v2.0, etc.
+  workflow_dispatch:
 
 jobs:
   build-windows:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -65,12 +64,18 @@ jobs:
             }
           } | ConvertTo-Json -Depth 4 | Set-Content latest.json -Encoding utf8NoBOM
 
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
-        with:
-          fail_on_unmatched_files: true
-          files: |
-            apps/frontend/src-tauri/target/release/bundle/msi/*.msi
-            apps/frontend/src-tauri/target/release/bundle/msi/*.msi.zip
-            apps/frontend/src-tauri/target/release/bundle/msi/*.msi.zip.sig
-            apps/frontend/src-tauri/target/release/bundle/msi/latest.json
+      - name: Create a new legacy draft only
+        working-directory: apps/frontend/src-tauri/target/release/bundle/msi
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo 'Refusing to replace an existing legacy release.' >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --latest=false \
+            --title "$GITHUB_REF_NAME" --notes "Legacy Tauri Windows build" \
+            *.msi *.msi.zip *.msi.zip.sig latest.json

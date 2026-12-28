@@ -17,7 +17,7 @@ cargo build --locked --release --target x86_64-pc-windows-msvc
 Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
 cargo build --locked --example sign_msi
 python packaging/package.py --build
-./target/debug/examples/sign_msi.exe dry-run target/installer/1.0.0-dev.1
+./target/debug/examples/sign_msi.exe dry-run target/installer/1.0.0
 ```
 
 Install the global tool once; ensure `%USERPROFILE%\.dotnet\tools` is on PATH. The versioned output directory must not exist before packaging. Move that directory aside before repeating a build, including after failures. Never modify the MSI after signing. The example uses the existing app verifier, not a second protocol. The manifest signature binds the exact final MSI through its SHA-256, not a separate `.sig` file. `SHA256SUMS.txt` is for manual comparisons. The test key is generated in memory and discarded; dry-run manifests are not production updates.
@@ -29,11 +29,11 @@ The explicit x64 target statically links the MSVC runtime. The app embeds its fo
 - Manual **Native Windows package → Run workflow** uses `native-dry-run`, no secrets or variables. GitHub requires the workflow on the default branch to enable dispatch. Choose the intended ref. Download the `native-windows-x86_64` artifact, not the source ZIP. Dispatch never creates a release, even on a tag.
 - Before any real tag, restrict `native-v*` creation, modification and deletion with repository rules. Protect the `native-signing` environment with tag-only deployment rules and reviewer approval. Review the tagged workflow and signing code before approving. Set environment **secret** `NATIVE_ED25519_SEED` (standard padded Base64 of 32 random raw Ed25519 seed bytes, not a PEM file or expanded key) and environment **variable** `NATIVE_ED25519_PUBLIC_KEY` (standard padded Base64 of the corresponding 32 raw public bytes, independently provisioned). Use a dedicated native keypair, keep a secure offline backup and never reuse Tauri keys. Paste the same **public** value into `NATIVE_PUBLIC_KEY` in `src/updates.rs`. Stable signing rejects a mismatch between the app and helper pins. The application never reads a runtime key override.
 - Optional environment secrets `NATIVE_PFX_BASE64` (Base64 of a code-signing PFX including private key) and `NATIVE_PFX_PASSWORD` must be set together or both omitted. Tagged builds sign and timestamp the staged EXE before WiX, then the MSI before hashing. Invalid signatures or missing timestamps fail the build. Without both secrets, omit Authenticode entirely; Ed25519 is still required for tags.
-- Only a pushed `native-vX.Y.Z` matching both stable Cargo versions may create a **draft**. The current dev version intentionally cannot. Only the draft job has `contents: write`; it downloads the verified assets and never checks out or rebuilds code. Do not publish or promote to Latest. No token secret is needed.
+- Only a pushed `native-vX.Y.Z` matching both stable Cargo versions may create a **draft**. Only the draft job has `contents: write`; it downloads the verified assets and never checks out or rebuilds code. It also downloads the original Tauri `v4.6.0` `latest.json` and checks its pinned SHA-256 before attaching it alongside `native-windows-x86_64.json`. A missing or changed legacy feed blocks draft creation. Do not publish or promote to Latest. No token secret is needed.
 
 ## Native signing and private upgrade rehearsal
 
-For production **later**, in a private, unrecorded PowerShell terminal with Node 20, run once (prints the secret; do not paste output in chat, source, logs or CI):
+Only for **initial provisioning**, never to replace an existing release key, use a private, unrecorded PowerShell terminal with Node 20 and run once (prints the secret; do not paste output in chat, source, logs or CI):
 
 ```powershell
 node -e "const k=require('node:crypto').generateKeyPairSync('ed25519').privateKey.export({format:'jwk'});for(const [n,v] of Object.entries({NATIVE_ED25519_SEED:k.d,NATIVE_ED25519_PUBLIC_KEY:k.x}))console.log(n+'='+Buffer.from(v,'base64url').toString('base64'))"
@@ -43,7 +43,7 @@ Back up the seed securely and set the `native-signing` secret and variable as de
 
 ### Two local builds, no tag or upload
 
-1. Use a disposable Windows x64 VM/account with the local dry-run prerequisites and Node 20. Take a snapshot. Copy `native/` including the H4 changes to a fresh folder **outside the repo**, omitting `target/`. Work only in that copy. From its root in a fresh PowerShell session, create an ephemeral test key and pin the future dev.2 output directory at **compile time**:
+1. Use a disposable Windows x64 VM/account with the local dry-run prerequisites and Node 20. Take a snapshot. Copy `native/` from H4 commit `0286dbf` (`1.0.0-dev.1`, no production pin) to a fresh folder **outside the repo**, omitting `target/`. Work only in that copy. From its root in a fresh PowerShell session, create an ephemeral test key and pin the future dev.2 output directory at **compile time**:
 
 ```powershell
 $test = node -e "const k=require('node:crypto').generateKeyPairSync('ed25519').privateKey.export({format:'jwk'});console.log(JSON.stringify([k.x,k.d].map(v=>Buffer.from(v,'base64url').toString('base64'))))" | ConvertFrom-Json

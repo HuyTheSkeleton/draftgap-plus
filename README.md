@@ -44,9 +44,9 @@ Windows preview `1.0.0-dev.1` vs. the older `v4.6.0` app.
 
 ## Download & Upgrading
 
-[**Download the Windows installer from GitHub Releases**](https://github.com/HuyTheSkeleton/draftgap-plus/releases). The installer available now is the older **v4.6.0**. We’re finalizing the new lightweight **v1.0.0** installer.
+[**Download DraftGap+ v1.0.0 for Windows (64-bit MSI)**](https://github.com/HuyTheSkeleton/draftgap-plus/releases/download/native-v1.0.0/DraftGapPlus-1.0.0-windows-x86_64.msi)
 
-**Once v1.0.0 is available**, here’s how to switch:
+**Switching from v4.6.0?** The new app installs separately:
 
 1. Exit the old **DraftGapPlus** from the Windows system tray.
 2. Turn off **Start with Windows** for the old app by disabling **DraftGapPlus** in Windows **Settings → Apps → Startup**.

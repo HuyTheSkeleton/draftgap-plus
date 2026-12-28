@@ -1,0 +1,101 @@
+name: Native Windows package
+on:
+  workflow_dispatch:
+  push:
+    tags: ['native-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2022
+    environment: ${{ github.event_name == 'push' && 'native-signing' || 'native-dry-run' }}
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+    defaults:
+      run:
+        working-directory: native
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate Cargo versions and stable tag
+        id: metadata
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            python packaging/package.py --tag $env:GITHUB_REF_NAME
+          } else {
+            python packaging/package.py
+          }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install WiX CLI
+        run: dotnet tool install --global wix --version 5.0.2
+      - run: python -B -m unittest discover -s packaging
+      - run: cargo test --locked --all-targets
+      - name: Build x64 release with static MSVC runtime
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Build offline verifier with independent public key
+        env:
+          NATIVE_ED25519_PUBLIC_KEY: ${{ vars.NATIVE_ED25519_PUBLIC_KEY }}
+        run: cargo build --locked --example sign_msi
+      - name: Package once (optional Authenticode on tagged builds)
+        env:
+          DOTNET_ROLL_FORWARD: Major
+          NATIVE_PFX_BASE64: ${{ github.event_name == 'push' && secrets.NATIVE_PFX_BASE64 || '' }}
+          NATIVE_PFX_PASSWORD: ${{ github.event_name == 'push' && secrets.NATIVE_PFX_PASSWORD || '' }}
+        run: python packaging/package.py --build
+      - name: Sign and verify final MSI with disposable key
+        if: github.event_name == 'workflow_dispatch'
+        run: ./target/debug/examples/sign_msi.exe dry-run target/installer/${{ steps.metadata.outputs.version }}
+      - name: Sign and verify final MSI with release key
+        if: github.event_name == 'push'
+        env:
+          NATIVE_ED25519_SEED: ${{ secrets.NATIVE_ED25519_SEED }}
+        run: ./target/debug/examples/sign_msi.exe release target/installer/${{ steps.metadata.outputs.version }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-windows-x86_64
+          if-no-files-found: error
+          path: |
+            native/target/installer/${{ steps.metadata.outputs.version }}/DraftGapPlus-${{ steps.metadata.outputs.version }}-windows-x86_64.msi
+            native/target/installer/${{ steps.metadata.outputs.version }}/native-windows-x86_64.json
+            native/target/installer/${{ steps.metadata.outputs.version }}/SHA256SUMS.txt
+            native/target/installer/${{ steps.metadata.outputs.version }}/INSTALL.md
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-windows-x86_64
+      - name: Create a new draft only; never replace existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo 'Release already exists; refusing to replace assets.' >&2
+            exit 1
+          fi
+          sha256sum --check SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --latest=false \
+            --title "DraftGap+ Native $VERSION" --notes-file INSTALL.md \
+            "DraftGapPlus-$VERSION-windows-x86_64.msi" native-windows-x86_64.json SHA256SUMS.txt INSTALL.md

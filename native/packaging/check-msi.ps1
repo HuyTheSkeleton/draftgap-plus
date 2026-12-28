@@ -1,0 +1,22 @@
+param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Version)
+$ErrorActionPreference = 'Stop'
+$installer = New-Object -ComObject WindowsInstaller.Installer
+$db = $installer.OpenDatabase((Resolve-Path -LiteralPath $Path).Path, 0)
+function Read-Column([string]$Query) {
+    $view = $db.OpenView($Query)
+    $view.Execute()
+    while ($row = $view.Fetch()) { $row.StringData(1) }
+    $view.Close()
+}
+function PropertyValue([string]$Name) {
+    Read-Column ("SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = '$Name'")
+}
+if ($db.SummaryInformation(0).Property(7) -notlike 'x64;*') { throw 'Expected an x64 MSI' }
+if (PropertyValue 'ALLUSERS') { throw 'Expected a per-user MSI' }
+if ((PropertyValue 'ProductVersion') -ne $Version) { throw 'Wrong MSI version' }
+if ((PropertyValue 'UpgradeCode') -ne '{B554BB31-3E47-4795-ADAD-D06BE04B0351}') { throw 'Wrong upgrade family' }
+$product = [guid](PropertyValue 'ProductCode')
+if ($product -eq [guid]::Empty) { throw 'Missing ProductCode' }
+$files = @(Read-Column 'SELECT `FileName` FROM `File`' | ForEach-Object { ($_ -split '\|')[-1] })
+if (Compare-Object @('draftgap-native.exe', 'FONT-LICENSE.txt') $files) { throw "Unexpected MSI payload: $files" }
+Write-Output "Verified MSI $Version ($product): $files"

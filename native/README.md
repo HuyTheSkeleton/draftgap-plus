@@ -97,8 +97,10 @@ Run each benchmark separately on an idle machine. Redraw times measure seven for
 
 ## Release boundary
 
+See [Windows MSI packaging](packaging/README.md) for local builds, secret-free CI rehearsals and protected tag drafts. This workflow does not publish releases or enable automatic updates.
+
 `src/updates.rs` separates version discovery from offline artifact verification. The verifier requires a trusted Ed25519 public key supplied independently of the manifest. No production key, network endpoint or installer is wired up.
 
 The JSON manifest uses `channel` (`native-windows-x86_64`), `version` (SemVer), `sha256` and `signature` (both standard padded Base64). Sign the UTF-8 bytes of `draftgap-update-v1\n{channel}\n{version}\n{sha256}` with LF separators and no trailing newline. Only strictly newer versions qualify; build metadata does not affect precedence.
 
-Keep the Tauri `latest.json` and signing workflow intact for installed clients. Before publishing a native release, implement verified signed packages, test upgrades and rollback, and validate the migration from a real Tauri installation.
+Keep the Tauri `latest.json` and signing workflow intact for installed clients. Before publishing a native release, verify signed packages, test upgrades and rollback, and validate the migration from a real Tauri installation.

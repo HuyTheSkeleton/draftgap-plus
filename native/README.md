@@ -56,7 +56,7 @@ Each sidebar card shows the champion’s predicted role probabilities as small r
 
 Hover a filled sidebar card and press **B** for the configured build site or **F** for the champion report. Click the card to open the same report. **R**, **Delete** or **Backspace** removes a manual pick. Shortcuts do not take over while typing in search.
 
-Right-click a manual recommendation, click a live recommendation or press **Ctrl+Enter** to preview its champion report without changing the draft. Click a rate for its adjusted and observed values. Escape returns one level.
+Right-click a manual recommendation, click a live recommendation or press **Ctrl+Enter** to preview its champion report without changing the draft. For longer reports, **Key pairs** shows up to two positive and two negative interactions. Choose **Show all** or press **Space** for every matchup and duo. Click a champion to follow its report or a rate to compare adjusted and observed values. With the keyboard, use **↑/↓** to select a pair, **Enter** for rate details and **F** to follow the champion. **Esc** returns one level.
 
 ## Matchups, duos and scaling
 

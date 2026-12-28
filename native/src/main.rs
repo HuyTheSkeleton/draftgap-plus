@@ -1151,14 +1151,26 @@ impl Board {
             summary.overall,
             base.has_observed || matchup || duo,
         );
+        // Choose the strongest effects on each side of neutral before rounding.
+        let mut highlights = Vec::new();
+        if lines.len() > 4 {
+            let mut sampled: Vec<_> = lines
+                .iter()
+                .filter(|(_, line)| line.reading.has_observed)
+                .collect();
+            sampled.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for pair in sampled
+                .iter()
+                .filter(|p| p.0 > 0.5)
+                .take(2)
+                .chain(sampled.iter().rev().filter(|p| p.0 < 0.5).take(2))
+            {
+                highlights.push(pair.1.clone());
+            }
+        }
         ui::Report {
             insights,
-            risk_label: report_risk(scoring),
-            summary_note: if scoring.ignore_champion_winrates {
-                "Base off. Combined uses this pick’s matchups and full duo effects in rating space, not team winrate. pp = percentage points from 50%."
-            } else {
-                "Combined uses this pick’s base, matchups and full duo effects in rating space, not team winrate. pp = percentage points from 50%."
-            }.into(),
+            highlights: model(highlights),
             lines: model(lines.into_iter().map(|(_, line)| line).collect()),
             metrics: model(metrics),
             base,
@@ -3664,7 +3676,13 @@ mod tests {
         assert_eq!(actual.insights.row_count(), 1);
         assert_eq!(actual.insights.row_data(0).unwrap().relation, "vs");
         assert_eq!(actual.lines.row_data(0).unwrap().reading.adjusted, "58.00%");
-        assert!(actual.risk_label.contains("Very high"));
+        assert!(actual
+            .lines
+            .row_data(0)
+            .unwrap()
+            .reading
+            .risk_label
+            .contains("Very high"));
         assert_eq!(
             board
                 .report(false, &trial, false, &trial)
@@ -3854,13 +3872,13 @@ mod tests {
         assert_ne!(matchup.reading.observed, "—");
         assert_eq!(matchup.reading.adjusted, matchup.impact.rate);
         assert!(matchup.reading.has_observed);
-        assert_eq!(report.risk_label, matchup.reading.risk_label);
+        assert!(!matchup.reading.risk_label.is_empty());
         assert_eq!(
             report.insights.row_count(),
             board.borrow().hints(false, &row).row_count()
         );
-        // The first matchup follows the variable number of 36px insights and 5px gaps.
-        let matchup_y = 328. + 41. * report.insights.row_count() as f32;
+        // Two-row previews are centered and show both interactions directly.
+        let matchup_y = 400.;
         click(720., matchup_y);
         assert!(w.get_reading_open());
         escape();
@@ -4540,7 +4558,25 @@ mod tests {
         let output = std::env::var_os("DRAFTGAP_VISUAL_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| "target/visual/current".into());
+        let review = std::env::var_os("DRAFTGAP_UI_REVIEW").is_some();
         let capture = |name: &str| {
+            if review
+                && !matches!(
+                    name,
+                    "matchup"
+                        | "champion-dialog"
+                        | "champion-dialog-full"
+                        | "champion-dialog-expanded"
+                        | "settings"
+                        | "analysis-overview-full"
+                        | "analysis-scaling-champions"
+                        | "hover-pairs"
+                        | "winrate-dialog"
+                        | "live"
+                )
+            {
+                return;
+            }
             use slint::platform::{PointerEventButton, WindowEvent};
             use std::io::{BufWriter, Write};
 
@@ -4560,6 +4596,9 @@ mod tests {
                 (1920, 1080),
                 (2560, 1440),
             ] {
+                if review && width > 1220 {
+                    continue;
+                }
                 let dir = output.join(format!("{width}x{height}"));
                 fs::create_dir_all(&dir).unwrap();
                 screen.set_size(PhysicalSize::new(width, height));
@@ -4866,7 +4905,22 @@ mod tests {
             .insights
             .iter()
             .any(|hint| hint.pairs.iter().any(|p| p.pick.key == "122")));
+        assert!((1..=4).contains(&report.highlights.row_count()));
+        assert!(report
+            .highlights
+            .iter()
+            .all(|line| line.reading.has_observed));
         capture("champion-dialog-full");
+        let report_key = |text: SharedString| {
+            w.window()
+                .dispatch_event(platform::WindowEvent::KeyPressed { text: text.clone() });
+            w.window()
+                .dispatch_event(platform::WindowEvent::KeyReleased { text });
+            platform::update_timers_and_animations();
+        };
+        report_key(" ".into());
+        assert!(w.get_report_expanded());
+        capture("champion-dialog-expanded");
         let escape = || {
             w.window()
                 .dispatch_event(platform::WindowEvent::KeyPressed {
@@ -4878,8 +4932,14 @@ mod tests {
                 });
             platform::update_timers_and_animations();
         };
-        let lane = report.lines.iter().find(|r| r.second.key == "122").unwrap();
-        w.invoke_decompose(lane.reading);
+        for _ in 0..report.lines.row_count() {
+            report_key(platform::Key::DownArrow.into());
+        }
+        report_key(platform::Key::Return.into());
+        assert_eq!(
+            w.get_reading().title,
+            report.lines.row_data(8).unwrap().reading.title
+        );
         assert!(w.get_reading_open());
         escape();
         assert!(!w.get_reading_open() && w.get_report_open());

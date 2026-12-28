@@ -169,80 +169,98 @@ impl Dataset {
         team: &Team,
         fixed: [bool; 5],
     ) -> (Team, HashMap<String, Vec<(usize, f64)>>) {
-        // The denominator (total games per champion) is constant across permutations.
-        fn search(
-            data: &Dataset,
-            trial: &mut Team,
-            free: &mut [usize],
-            score: f64,
-            best: &mut (f64, Team),
-            total: &mut f64,
-            sums: &mut HashMap<String, [f64; 5]>,
-        ) {
-            if free.is_empty() {
-                if score > best.0 {
-                    *best = (score, trial.clone());
+        self.predict_roles_in_order(team, fixed, [0, 1, 2, 3, 4])
+    }
+
+    /// Visit champions in display order and candidate roles in ascending order.
+    /// The first maximum then matches the reference's stable composition sort.
+    /// A free champion has an empty probability list if no lineup has support.
+    pub fn predict_roles_in_order(
+        &self,
+        team: &Team,
+        fixed: [bool; 5],
+        order: [usize; 5],
+    ) -> (Team, HashMap<String, Vec<(usize, f64)>>) {
+        // Each champion's total games is constant across all assignments.
+        #[derive(Default)]
+        struct Search {
+            best: [Option<usize>; 5],
+            maximum: f64,
+            total: f64,
+            sums: [[f64; 5]; 5],
+        }
+        impl Search {
+            fn visit(
+                &mut self,
+                remaining: &[(usize, [f64; 5])],
+                trial: &mut [Option<usize>; 5],
+                score: f64,
+            ) {
+                if let Some(((source, games), rest)) = remaining.split_first() {
+                    for role in 0..5 {
+                        if trial[role].is_none() && games[role] > 0.0 {
+                            trial[role] = Some(*source);
+                            self.visit(rest, trial, score * games[role]);
+                            trial[role] = None;
+                        }
+                    }
+                    return;
                 }
-                *total += score;
-                for (role, key) in trial.iter().enumerate() {
-                    if let Some(key) = key {
-                        sums.entry(key.clone()).or_default()[role] += score;
+                if score > self.maximum {
+                    self.best = *trial;
+                    self.maximum = score;
+                }
+                self.total += score;
+                for (role, source) in trial.iter().enumerate() {
+                    if let Some(source) = source {
+                        self.sums[*source][role] += score;
                     }
                 }
-                return;
-            }
-            let role = free[0];
-            for i in 0..free.len() {
-                trial.swap(role, free[i]);
-                let games = trial[role]
-                    .as_ref()
-                    .map_or(1.0, |key| data.stats(key, role).games);
-                search(
-                    data,
-                    trial,
-                    &mut free[1..],
-                    score * games,
-                    best,
-                    total,
-                    sums,
-                );
-                trial.swap(role, free[i]);
             }
         }
-        let mut free: Vec<_> = (0..5).filter(|&i| !fixed[i]).collect();
-        let mut best = (0.0, team.clone());
-        let mut total = 0.0;
-        let mut sums: HashMap<String, [f64; 5]> = HashMap::new();
-        search(
-            self,
-            &mut team.clone(),
-            &mut free,
-            1.0,
-            &mut best,
-            &mut total,
-            &mut sums,
-        );
-        if total <= 0.0 {
-            let mut probabilities = HashMap::new();
-            for (role, key) in best.1.iter().enumerate() {
-                if let Some(key) = key {
-                    probabilities.insert(key.clone(), vec![(role, 1.0)]);
-                }
+        let mut trial = [None; 5];
+        let mut free = Vec::new();
+        for source in order {
+            let Some(key) = &team[source] else { continue };
+            if fixed[source] {
+                trial[source] = Some(source);
+            } else {
+                free.push((
+                    source,
+                    std::array::from_fn(|role| self.stats(key, role).games),
+                ));
             }
-            return (best.1, probabilities);
         }
+        let mut search = Search::default();
+        search.visit(&free, &mut trial, 1.0);
         let mut probabilities = HashMap::new();
-        for (key, roles) in sums {
-            let mut list: Vec<(usize, f64)> = roles
-                .iter()
-                .enumerate()
-                .filter(|(_, &sum)| sum > 0.0)
-                .map(|(role, &sum)| (role, sum / total))
-                .collect();
-            list.sort_by(|a, b| b.1.total_cmp(&a.1));
-            probabilities.insert(key, list);
+        for (source, key) in team.iter().enumerate() {
+            let Some(key) = key else { continue };
+            let mut list = Vec::new();
+            if fixed[source] {
+                list.push((source, 1.0));
+            } else if search.total > 0.0 {
+                for (role, sum) in search.sums[source].iter().enumerate() {
+                    if *sum > 0.0 {
+                        list.push((role, sum / search.total));
+                    }
+                }
+                list.sort_by(|a, b| {
+                    b.1.total_cmp(&a.1).then_with(|| {
+                        (search.best[b.0] == Some(source)).cmp(&(search.best[a.0] == Some(source)))
+                    })
+                });
+            }
+            probabilities.insert(key.clone(), list);
         }
-        (best.1, probabilities)
+        let best = if search.total > 0.0 {
+            search
+                .best
+                .map(|source| source.and_then(|i| team[i].clone()))
+        } else {
+            team.clone()
+        };
+        (best, probabilities)
     }
 
     pub fn predict(&self, team: &Team, fixed: [bool; 5]) -> Team {
@@ -1326,6 +1344,50 @@ mod tests {
         });
         assign_tiers(&mut rows);
         assert_eq!(rows.map(|s| s.tier), ["S", "S", "A", "B", "C", "D", "D"]);
+    }
+
+    #[test]
+    fn prediction_uses_display_order_for_ties_and_ignores_empty_locks() {
+        let data = Dataset::parse(br#"{"version":"1","championData":{
+            "1":{"id":"A","name":"A","statsByRole":{"0":{"games":5,"wins":2},"2":{"games":5,"wins":2}}},
+            "2":{"id":"B","name":"B","statsByRole":{"0":{"games":5,"wins":2},"2":{"games":5,"wins":2}}}
+        }}"#).unwrap();
+        let mut team = [Some("2".into()), None, Some("1".into()), None, None];
+        let (best, probs) = data.predict_roles_in_order(&team, [false; 5], [2, 1, 0, 3, 4]);
+        assert_eq!(best[0].as_deref(), Some("1"));
+        assert_eq!(best[2].as_deref(), Some("2"));
+        assert_eq!(probs["1"], [(0, 0.5), (2, 0.5)]);
+        assert_eq!(probs["2"], [(2, 0.5), (0, 0.5)]);
+        assert_eq!(
+            data.predict(&team, [true, false, false, false, false]),
+            team
+        );
+        team[0] = None;
+        let (best, probs) = data.predict_roles(&team, [true, false, false, false, false]);
+        assert_eq!(best[0].as_deref(), Some("1"));
+        assert_eq!(probs["1"], [(0, 0.5), (2, 0.5)]);
+    }
+
+    #[test]
+    fn unsupported_predictions_preserve_slots_without_inventing_confidence() {
+        let data = Dataset::parse(
+            br#"{"version":"1","championData":{
+            "1":{"id":"A","name":"A","statsByRole":{"0":{"games":0,"wins":0}}},
+            "2":{"id":"B","name":"B","statsByRole":{"0":{"games":5,"wins":2}}},
+            "3":{"id":"C","name":"C","statsByRole":{"0":{"games":8,"wins":4}}}
+        }}"#,
+        )
+        .unwrap();
+        let mut team = [None, None, Some("1".into()), None, None];
+        let (best, probs) = data.predict_roles(&team, [false; 5]);
+        assert_eq!(best, team);
+        assert!(probs["1"].is_empty());
+        team[1] = Some("2".into());
+        team[4] = Some("3".into());
+        let (best, probs) = data.predict_roles(&team, [false, false, true, false, false]);
+        assert_eq!(best, team);
+        assert_eq!(probs["1"], [(2, 1.0)]);
+        assert!(probs["2"].is_empty() && probs["3"].is_empty());
     }
 
     #[test]

@@ -34,8 +34,8 @@ slint::slint! {
     }
 
     export struct Portrait { sheet: image, sx: int, sy: int, w: int, h: int }
-    export struct RoleProb { slot: int, probability: float }
-    export struct Pick { hint-role: int, unknown-role: bool, slot: int, key: string, name: string, role: string, icon: Portrait, art: image, hovering: bool, pinned: bool, roles: [RoleProb] }
+    export struct RoleProb { slot: int, label: string }
+    export struct Pick { hint-role: int, slot: int, key: string, name: string, role: string, icon: Portrait, art: image, hovering: bool, pinned: bool, roles: [RoleProb] }
     export struct Insight { title: string, message: string, direction: int }
     export struct PairMark { name: string, icon: Portrait, effect: string, exact: string, direction: int, value: float }
     export struct ScalePoint { valid: bool, fraction: float, label: string }
@@ -174,15 +174,15 @@ slint::slint! {
     }
     component RoleProbCell inherits Rectangle {
         in property <int> slot;
-        in property <float> probability;
+        in property <string> label;
         in property <bool> active;
         in property <bool> locked;
         callback press();
-        width: root.locked ? 42px : 20px; height: root.locked ? 40px : 34px;
+        horizontal-stretch: 1; height: root.locked ? 40px : 34px;
         if !root.locked : VerticalLayout {
             alignment: center; spacing: 0px;
             RoleIcon { slot: root.slot; width: 18px; height: 18px; opacity: root.active ? 1 : 0.5; }
-            Label { text: round(root.probability * 100) + "%"; font-size: 9px; horizontal-alignment: center; color: root.active ? Theme.text : Theme.muted; }
+            Label { text: root.label; font-size: 9px; horizontal-alignment: center; color: root.active ? Theme.text : Theme.muted; }
         }
         if root.locked : Rectangle {
             background: #141414aa; border-radius: 5px;
@@ -561,18 +561,19 @@ slint::slint! {
         }
         if root.filled : Rectangle {
             x: parent.width - self.width - 2px; y: parent.height - self.height - 2px;
-            width: root.locked ? 42px : root.pick.roles.length * 21px; height: root.locked ? 40px : 34px;
+            width: root.locked ? 42px : min(root.width - 56px, root.pick.roles.length * 32px); height: root.locked ? 40px : 34px;
             HorizontalLayout {
                 spacing: 1px;
                 for role in root.pick.roles : RoleProbCell {
-                    slot: role.slot; probability: role.probability; active: role.slot == root.pick.slot;
+                    slot: role.slot; active: role.slot == root.pick.slot;
+                                        label: role.label + (root.pick.roles.length <= 3 && role.label != "—" ? "%" : "");
                     locked: root.locked;
                     press => { root.lock_role(role.slot); }
                 }
             }
         }
-        if root.live && !root.filled && !root.pick.unknown-role && (root.selected || area.has-hover) : RoleIcon {
-            slot: root.pick.slot; width: 38px; height: 38px; x: parent.width - self.width - 5px; y: parent.height - self.height - 2px;
+        if root.live && !root.filled && root.pick.hint-role >= 0 && (root.selected || area.has-hover) : RoleIcon {
+            slot: root.pick.hint-role; width: 38px; height: 38px; x: parent.width - self.width - 5px; y: parent.height - self.height - 2px;
         }
         if root.pick.hovering || (root.live && root.pick.pinned) : Label {
             x: 5px; y: 38px; height: 16px; width: 80px;
@@ -931,7 +932,7 @@ slint::slint! {
                 if slot >= 0 {
                     let role = enemy ? root.enemy-order[slot] : root.ally-order[slot];
                     let pick = enemy ? root.enemies[role] : root.allies[role];
-                    if !pick.unknown-role { root.filter = role; }
+                    root.filter = pick.hint-role;
                 }
             } else { root.manual-opponent = enemy; root.manual-position = slot; }
             root.query = ""; root.pool-only = false; root.refresh();

@@ -90,6 +90,29 @@ impl PickOrder {
         self.0.iter().position(|&r| r == role).unwrap()
     }
 
+    fn swap_roles(&mut self, a: usize, b: usize) {
+        let (left, right) = (self.position(a), self.position(b));
+        self.0.swap(left, right);
+    }
+
+    // A later occupied session position displaces an earlier role request.
+    // Empty positions and disabled intents cannot displace a scored champion.
+    fn apply_assignments(&mut self, team: &mut Team, assigned: [Option<usize>; 5]) -> [bool; 5] {
+        let mut fixed = [false; 5];
+        for (position, original) in self.0.into_iter().enumerate() {
+            let Some(role) = assigned[original] else {
+                continue;
+            };
+            let source = self.0[position];
+            if team[source].is_some() {
+                team.swap(source, role);
+                self.swap_roles(source, role);
+                fixed[role] = true;
+            }
+        }
+        fixed
+    }
+
     // Place scored champions first. Keep unoccupied assignments where possible,
     // then give displaced empty cards the remaining slots, never scoring them.
     fn live(slots: [usize; 5], locks: &Team, hovers: &Team, scored: &Team) -> Self {
@@ -135,6 +158,24 @@ struct Board {
 }
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
+}
+fn role_labels(slot: usize, probabilities: Option<&[(usize, f64)]>) -> Vec<ui::RoleProb> {
+    let mut labels: Vec<_> = probabilities
+        .unwrap_or_default()
+        .iter()
+        .filter(|(_, p)| *p > 0.05)
+        .map(|&(role, p)| ui::RoleProb {
+            slot: role as i32,
+            label: format!("{:.1}", p * 100.0).into(),
+        })
+        .collect();
+    if labels.is_empty() {
+        labels.push(ui::RoleProb {
+            slot: slot as i32,
+            label: "—".into(),
+        });
+    }
+    labels
 }
 fn percent(rate: f64) -> SharedString {
     format!("{:.2}%", 100. * rate).into()
@@ -273,9 +314,7 @@ impl Board {
     }
     fn swap_roles(&mut self, side: usize, source: usize, target: usize) {
         self.manual[side].swap(source, target);
-        let order = &mut self.order[side];
-        let (a, b) = (order.position(source), order.position(target));
-        order.0.swap(a, b);
+        self.order[side].swap_roles(source, target);
     }
     fn predict_manual(&mut self, side: usize) {
         let team = &self.manual[side];
@@ -287,7 +326,9 @@ impl Board {
             return;
         }
         let Some(data) = &self.data else { return };
-        let (predicted, probabilities) = data.current.predict_roles(team, fixed);
+        let (predicted, probabilities) =
+            data.current
+                .predict_roles_in_order(team, fixed, self.order[side].0);
         self.role_probs[side] = probabilities;
         // Apply the permutation to scoring roles without moving any cards.
         for (target, key) in predicted.iter().enumerate() {
@@ -1018,7 +1059,6 @@ impl Board {
         Pick {
             key: key.unwrap_or_default().into(),
             pinned: false,
-            unknown_role: false,
             hint_role: -1,
             name: champ.map_or(key.unwrap_or_default(), |c| &c.name).into(),
             role: ROLES[slot].into(),
@@ -1040,11 +1080,10 @@ impl Board {
                     .enumerate()
                     .map(|(slot, key)| {
                         let mut pick = self.pick(key.as_deref(), slot);
-                        if let Some(Event::Draft { live, fixed, .. }) = &self.event {
+                        if let Some(Event::Draft { live, assigned, .. }) = &self.event {
                             let pos = self.live_order[i].position(slot);
                             let source = live.slots[i][pos];
-                            pick.unknown_role = self.teams[i][slot].is_none()
-                                && (!fixed[i][source] || source != slot);
+                            pick.hint_role = assigned[i][source].map_or(-1, |role| role as i32);
                         } else if key.is_none() {
                             pick.hint_role = self.manual_hints[i][self.order[i].position(slot)]
                                 .map_or(-1, |role| role as i32);
@@ -1066,24 +1105,10 @@ impl Board {
                             } else {
                                 pick.pinned = !self.unlocked.contains(k);
                             }
-                            pick.roles = model(
-                                self.role_probs[i]
-                                    .get(k)
-                                    .map(|list| {
-                                        list.iter()
-                                            .map(|&(role, probability)| ui::RoleProb {
-                                                slot: role as i32,
-                                                probability: probability as f32,
-                                            })
-                                            .collect::<Vec<_>>()
-                                    })
-                                    .unwrap_or_else(|| {
-                                        vec![ui::RoleProb {
-                                            slot: slot as i32,
-                                            probability: 1.0,
-                                        }]
-                                    }),
-                            );
+                            pick.roles = model(role_labels(
+                                slot,
+                                self.role_probs[i].get(k).map(Vec::as_slice),
+                            ));
                         }
                         pick
                     })
@@ -1114,7 +1139,7 @@ impl Board {
                 allies,
                 enemies,
                 hovers,
-                fixed,
+                assigned,
                 bans,
                 live,
             }) => {
@@ -1128,7 +1153,8 @@ impl Board {
                             }
                         }
                     }
-                    let mut mask = fixed[i];
+                    let mut order = PickOrder(live.slots[i]);
+                    let mut mask = order.apply_assignments(&mut team, assigned[i]);
                     let locks = if i == 0 { allies } else { enemies };
                     for (target, pin) in self.overrides[i].iter_mut().enumerate() {
                         if pin.is_none() {
@@ -1140,12 +1166,14 @@ impl Board {
                         }
                         if let Some(source) = team.iter().position(|k| k == pin) {
                             team.swap(source, target);
+                            order.swap_roles(source, target);
                             mask.swap(source, target);
                             mask[target] = true;
                         }
                     }
                     if let Some(data) = &self.data {
-                        let (predicted, probabilities) = data.current.predict_roles(&team, mask);
+                        let (predicted, probabilities) =
+                            data.current.predict_roles_in_order(&team, mask, order.0);
                         team = predicted;
                         self.role_probs[i] = probabilities;
                     }
@@ -1451,7 +1479,7 @@ impl Board {
         let Event::Draft {
             live,
             allies,
-            fixed,
+            assigned,
             bans,
             ..
         } = event
@@ -1480,7 +1508,7 @@ impl Board {
                 let role = live.slots[0][position];
                 w.set_opponent(false);
                 w.set_live_position(position as i32);
-                w.set_filter(if fixed[0][role] { role as i32 } else { -1 });
+                w.set_filter(assigned[0][role].map_or(-1, |r| r as i32));
             }
         } else if let Some((old, _)) = previous {
             // A session reorder must not move selection to a different player.
@@ -2505,7 +2533,7 @@ mod tests {
             allies: Team::default(),
             enemies: Team::default(),
             hovers: Default::default(),
-            fixed: [[true; 5]; 2],
+            assigned: [std::array::from_fn(Some); 2],
             bans: vec![],
             live: league::Live {
                 cells: [std::array::from_fn(|i| Some(i as i64)); 2],
@@ -2515,12 +2543,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn later_occupied_assignment_wins_in_session_not_cell_order() {
+        let assigned = [Some(1), Some(1), None, None, None];
+        let mut order = PickOrder([2, 1, 0, 3, 4]);
+        let mut team = [Some("8".into()), Some("7".into()), None, None, None];
+        let mask = order.apply_assignments(&mut team, assigned);
+        assert_eq!(mask, [false, true, false, false, false]);
+        assert_eq!(team[1].as_deref(), Some("8"));
+        assert_eq!(team[order.0[1]].as_deref(), Some("7"));
+        let mut order = PickOrder([2, 1, 0, 3, 4]);
+        let mut team = [None, Some("7".into()), None, None, None];
+        assert_eq!(order.apply_assignments(&mut team, assigned), mask);
+        assert_eq!(team[1].as_deref(), Some("7"));
+        assert_eq!(
+            order.apply_assignments(&mut Team::default(), assigned),
+            [false; 5]
+        );
+    }
+
+    #[test]
+    fn role_labels_use_unrounded_cutoff_and_distinguish_unknown_confidence() {
+        let labels = role_labels(2, Some(&[(2, 0.898), (0, 0.051), (1, 0.05), (3, 0.001)]));
+        assert_eq!(labels.len(), 2);
+        assert_eq!(labels[0].label, "89.8");
+        assert_eq!(labels[1].label, "5.1");
+        let unknown = role_labels(2, Some(&[]));
+        assert_eq!(unknown[0].slot, 2);
+        assert_eq!(unknown[0].label, "—");
+    }
+
     fn shuffled_event() -> Event {
         Event::Draft {
             allies: Team::default(),
             enemies: [Some("254".into()), Some("122".into()), None, None, None],
             hovers: Default::default(),
-            fixed: [[true; 5], [false, false, true, true, true]],
+            assigned: [
+                std::array::from_fn(Some),
+                [None, None, Some(2), Some(3), Some(4)],
+            ],
             bans: vec![],
             live: league::Live {
                 slots: [[2, 4, 0, 1, 3], [1, 4, 0, 3, 2]],
@@ -2609,13 +2670,13 @@ mod tests {
         }
         update(&mut board, &event);
         assert_eq!((w.get_live_position(), w.get_filter()), (0, 1));
-        if let Event::Draft { live, fixed, .. } = &mut event {
+        if let Event::Draft { live, assigned, .. } = &mut event {
             live.next = Some(3);
-            fixed[0][0] = false;
+            assigned[0][0] = None;
         }
         update(&mut board, &event);
         assert_eq!((w.get_live_position(), w.get_filter()), (2, -1));
-        assert!(w.get_allies().row_data(0).unwrap().unknown_role);
+        assert_eq!(w.get_allies().row_data(0).unwrap().hint_role, -1);
         board.receive(&w, Message::League(Event::Lobby));
         assert_eq!(w.get_live_position(), -1);
         assert!(w.get_analyze_hovers() && !w.get_pool_only() && w.get_query().is_empty());
@@ -2629,6 +2690,19 @@ mod tests {
         let w = DraftWindow::new().unwrap();
         let mut board = Board::default();
         board.receive(&w, Message::Loaded(Ok(fixture_data())));
+        // The empty Mid player keeps their icon even when an unassigned Zed
+        // scores as Mid. Neither card may move to the other's session position.
+        let mut partial = shuffled_event();
+        if let Event::Draft { enemies, .. } = &mut partial {
+            enemies[0] = Some("238".into());
+            enemies[1] = None;
+        }
+        board.receive(&w, Message::League(partial));
+        assert_eq!(board.teams[1][2].as_deref(), Some("238"));
+        assert_eq!(board.live_order[1].0[2], 2);
+        let empty = w.get_enemies().row_data(board.live_order[1].0[4]).unwrap();
+        assert!(empty.key.is_empty());
+        assert_eq!(empty.hint_role, 2);
         let mut event = shuffled_event();
         let owners = || {
             w.get_enemy_order()
@@ -2991,7 +3065,7 @@ mod tests {
                 allies: Team::default(),
                 enemies: Team::default(),
                 hovers: Default::default(),
-                fixed: [[false; 5]; 2],
+                assigned: [[None; 5]; 2],
                 bans: vec![],
                 live: Default::default(),
             }),
@@ -3194,7 +3268,7 @@ mod tests {
                 [None, None, None, None, Some("412".into())],
                 Team::default(),
             ],
-            fixed: [[true; 5]; 2],
+            assigned: [std::array::from_fn(Some); 2],
             bans: vec!["14".into()],
             live: Default::default(),
         };
@@ -3408,7 +3482,7 @@ mod tests {
                     [None, None, None, None, Some("412".into())],
                     Team::default(),
                 ],
-                fixed: [[true; 5], [false; 5]],
+                assigned: [std::array::from_fn(Some), [None; 5]],
                 bans: vec!["14".into()],
                 live: Default::default(),
             }),
@@ -3419,8 +3493,13 @@ mod tests {
         assert!(zed
             .roles
             .iter()
-            .any(|role| role.slot == 2 && role.probability > 0.0));
-        assert!(zed.roles.iter().map(|role| role.probability).sum::<f32>() > 0.99);
+            .any(|role| role.slot == 2 && role.label != "—"));
+        let raw = &board.role_probs[1]["238"];
+        assert!((raw.iter().map(|(_, p)| p).sum::<f64>() - 1.0).abs() < 1e-9);
+        assert_eq!(
+            zed.roles.row_count(),
+            raw.iter().filter(|(_, p)| *p > 0.05).count()
+        );
         assert!(w.get_rows().iter().all(|r| r.key != "14"));
         board.prefs.ban_placement = settings::Unavailable::Bottom;
         board.render(&w);

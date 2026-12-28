@@ -54,7 +54,9 @@ pub enum Event {
         allies: [Option<String>; 5],
         enemies: [Option<String>; 5],
         hovers: [crate::draft::Team; 2],
-        fixed: [[bool; 5]; 2],
+        // Requested role by input slot. Duplicate requests are resolved only
+        // after Board knows which intents participate in this composition.
+        assigned: [[Option<usize>; 5]; 2],
         bans: Vec<String>,
         live: Live,
     },
@@ -488,7 +490,7 @@ fn picks(
     order: &mut [usize; 5],
     local_cell: Option<i64>,
     unavailable: &mut HashSet<i64>,
-) -> (crate::draft::Team, crate::draft::Team, [bool; 5]) {
+) -> (crate::draft::Team, crate::draft::Team, [Option<usize>; 5]) {
     // Reserve even unpicked players' roles so later locks don't shift unknowns.
     let mut players: Vec<_> = players.iter().take(5).enumerate().collect();
     players.sort_by_key(|(_, p)| p.cell_id);
@@ -502,7 +504,6 @@ fn picks(
         }
     }
     let mut remaining = unknown.into_iter();
-    let fixed = slots.map(|slot| slot.is_some());
     for (role, slot) in slots.iter_mut().enumerate() {
         *slot = slot.or_else(|| remaining.next());
         if let Some((position, _)) = slot {
@@ -513,6 +514,7 @@ fn picks(
         }
     }
     let slots = slots.map(|slot| slot.map(|(_, player)| player));
+    let assigned = slots.map(|slot| slot?.assigned_position.as_deref().and_then(role));
     let locks = slots.map(|slot| slot?.champion_id.filter(|id| *id > 0));
     let hovers = std::array::from_fn(|i| {
         let player = slots[i]?;
@@ -524,7 +526,11 @@ fn picks(
             .filter(|id| *id > 0 && unavailable.insert(*id))
             .map(|id| id.to_string())
     });
-    (locks.map(|id| id.map(|id| id.to_string())), hovers, fixed)
+    (
+        locks.map(|id| id.map(|id| id.to_string())),
+        hovers,
+        assigned,
+    )
 }
 
 fn parse_session(bytes: &[u8]) -> Option<Event> {
@@ -591,7 +597,7 @@ fn session_event(session: Session) -> Event {
         allies,
         enemies,
         hovers: [ally_hovers, enemy_hovers],
-        fixed: [ours, theirs],
+        assigned: [ours, theirs],
         bans: bans.into_iter().map(|id| id.to_string()).collect(),
         live,
     }
@@ -713,9 +719,9 @@ mod tests {
                     [Some("1".into()), None, None, None, None],
                     [None, None, None, None, None],
                 ],
-                fixed: [
-                    [true, false, true, true, true],
-                    [false, true, false, false, false]
+                assigned: [
+                    [Some(0), None, Some(2), Some(3), Some(4)],
+                    [Some(1), Some(1), None, None, None]
                 ],
                 bans: vec![],
                 live: Live {
@@ -752,7 +758,7 @@ mod tests {
             live,
             hovers,
             enemies,
-            fixed,
+            assigned,
             ..
         } = parse(&session)
         else {
@@ -764,7 +770,7 @@ mod tests {
         assert_eq!(hovers[0], [None, None, None, None, Some("412".into())]);
         assert_eq!(enemies[1].as_deref(), Some("122"));
         assert_eq!(enemies[0].as_deref(), Some("254"));
-        assert_eq!(fixed[1], [false, false, true, true, true]);
+        assert_eq!(assigned[1], [None, None, Some(2), Some(3), Some(4)]);
         for role in ["middle", ""] {
             session["myTeam"][2]["assignedPosition"] = role.into();
             session["myTeam"][0]["assignedPosition"] = role.into();

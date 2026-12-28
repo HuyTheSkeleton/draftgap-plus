@@ -35,7 +35,7 @@ slint::slint! {
 
     export struct Portrait { sheet: image, sx: int, sy: int, w: int, h: int }
     export struct RoleProb { slot: int, probability: float }
-    export struct Pick { slot: int, key: string, name: string, role: string, icon: Portrait, art: image, hovering: bool, pinned: bool, roles: [RoleProb] }
+    export struct Pick { unknown-role: bool, slot: int, key: string, name: string, role: string, icon: Portrait, art: image, hovering: bool, pinned: bool, roles: [RoleProb] }
     export struct Insight { title: string, message: string, direction: int }
     export struct PairMark { name: string, icon: Portrait, effect: string, exact: string, direction: int, value: float }
     export struct ScalePoint { valid: bool, fraction: float, label: string }
@@ -569,8 +569,8 @@ slint::slint! {
                 }
             }
         }
-        if root.live && !root.filled && (root.selected || area.has-hover) : RoleIcon {
-            slot: root.slot; width: 38px; height: 38px; x: parent.width - self.width - 5px; y: parent.height - self.height - 2px;
+        if root.live && !root.filled && !root.pick.unknown-role && (root.selected || area.has-hover) : RoleIcon {
+            slot: root.pick.slot; width: 38px; height: 38px; x: parent.width - self.width - 5px; y: parent.height - self.height - 2px;
         }
         if root.pick.hovering || (root.live && root.pick.pinned) : Label {
             x: 5px; y: 38px; height: 16px; width: 80px;
@@ -746,7 +746,7 @@ slint::slint! {
         out property <bool> reading-open;
         out property <Pick> report-pick;
         property <bool> report-enemy;
-        property <Pick> trial-pick;
+        out property <Pick> trial-pick;
         property <bool> trial-enemy;
         property <bool> report-search;
         out property <Report> report;
@@ -872,8 +872,10 @@ slint::slint! {
                 in property <[int]> enemy-order: [0,1,2,3,4];
                 in-out property <int> manual-position: 0;
                 in-out property <bool> manual-opponent;
-                property <bool> selected-enemy: live ? opponent : manual-opponent;
-                property <int> selected-position: live ? filter : manual-position;
+                in-out property <int> live-position: -1;
+                in-out property <bool> live-opponent;
+                property <bool> selected-enemy: live ? live-opponent : manual-opponent;
+                property <int> selected-position: live ? live-position : manual-position;
         in property <[Pick]> enemies;
         in property <[string]> sites;
         in property <float> ally-winrate: 0.5;
@@ -919,8 +921,16 @@ slint::slint! {
         function select-side(enemy: bool, slot: int) {
             root.focus-key = ""; root.preview-key = ""; root.analysis = false; root.settings-open = false;
             root.opponent = enemy;
-                        if !root.live { root.manual-opponent = enemy; root.manual-position = slot; }
-                        root.filter = root.live ? slot : -1; root.query = ""; root.pool-only = false; root.refresh();
+            root.filter = -1;
+            if root.live {
+                root.live-opponent = enemy; root.live-position = slot;
+                if slot >= 0 {
+                    let role = enemy ? root.enemy-order[slot] : root.ally-order[slot];
+                    let pick = enemy ? root.enemies[role] : root.allies[role];
+                    if !pick.unknown-role { root.filter = role; }
+                }
+            } else { root.manual-opponent = enemy; root.manual-position = slot; }
+            root.query = ""; root.pool-only = false; root.refresh();
         }
         function navigate(event: KeyEvent) -> EventResult {
             if root.analysis || root.settings-open || !root.ready || event.modifiers.shift { return reject; }

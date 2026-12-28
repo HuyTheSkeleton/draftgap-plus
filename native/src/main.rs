@@ -90,6 +90,21 @@ impl PickOrder {
         self.0.iter().position(|&r| r == role).unwrap()
     }
 
+    // Place scored champions first. Keep unoccupied assignments where possible,
+    // then give displaced empty cards the remaining slots, never scoring them.
+    fn live(slots: [usize; 5], locks: &Team, hovers: &Team, scored: &Team) -> Self {
+        let mut order = Self(slots);
+        for (position, source) in slots.into_iter().enumerate() {
+            if let Some(key) = locks[source].as_ref().or(hovers[source].as_ref()) {
+                if let Some(role) = scored.iter().position(|k| k.as_ref() == Some(key)) {
+                    let other = order.position(role);
+                    order.0.swap(position, other);
+                }
+            }
+        }
+        order
+    }
+
     fn first_empty(&self, team: &Team) -> Option<usize> {
         self.0.iter().position(|&r| team[r].is_none())
     }
@@ -103,6 +118,7 @@ struct Board {
     search_names: HashMap<String, String>,
     manual: [Team; 2],
     order: [PickOrder; 2],
+    live_order: [PickOrder; 2],
     unlocked: HashSet<String>,
     overrides: [Team; 2],
     event: Option<Event>,
@@ -972,6 +988,7 @@ impl Board {
         Pick {
             key: key.unwrap_or_default().into(),
             pinned: false,
+            unknown_role: false,
             name: champ.map_or(key.unwrap_or_default(), |c| &c.name).into(),
             role: ROLES[slot].into(),
             slot: slot as i32,
@@ -992,6 +1009,12 @@ impl Board {
                     .enumerate()
                     .map(|(slot, key)| {
                         let mut pick = self.pick(key.as_deref(), slot);
+                        if let Some(Event::Draft { live, fixed, .. }) = &self.event {
+                            let pos = self.live_order[i].position(slot);
+                            let source = live.slots[i][pos];
+                            pick.unknown_role = self.teams[i][slot].is_none()
+                                && (!fixed[i][source] || source != slot);
+                        }
                         if let Some(k) = key {
                             if let Some(champ) =
                                 self.data.as_ref().and_then(|d| d.current.champions.get(k))
@@ -1035,7 +1058,7 @@ impl Board {
         };
         let order = |i: usize| {
             let roles = if w.get_live() {
-                PickOrder::default().0
+                self.live_order[i].0
             } else {
                 self.order[i].0
             };
@@ -1059,7 +1082,7 @@ impl Board {
                 hovers,
                 fixed,
                 bans,
-                ..
+                live,
             }) => {
                 self.teams = [allies.clone(), enemies.clone()];
                 for i in 0..2 {
@@ -1093,19 +1116,12 @@ impl Board {
                         self.role_probs[i] = probabilities;
                     }
                     self.teams[i] = team.clone();
-                    // Disabled intents must not affect role prediction for locked picks.
+                    self.live_order[i] = PickOrder::live(live.slots[i], locks, &hovers[i], &team);
+                    // Disabled intents follow their owner without entering the scoring team.
                     if !w.get_analyze_hovers() {
-                        for (index, hover) in hovers[i].iter().enumerate() {
-                            if hover.is_none() {
-                                continue;
-                            }
-                            let slot = if team[index].is_none() {
-                                Some(index)
-                            } else {
-                                team.iter().position(Option::is_none)
-                            };
-                            if let Some(j) = slot {
-                                team[j] = hover.clone();
+                        for (position, source) in live.slots[i].iter().enumerate() {
+                            if let Some(key) = &hovers[i][*source] {
+                                team[self.live_order[i].0[position]] = Some(key.clone());
                             }
                         }
                     }
@@ -1115,6 +1131,8 @@ impl Board {
                 bans.as_slice()
             }
             other => {
+                self.live_order = Default::default();
+                w.set_live_position(-1);
                 let side = w.get_manual_opponent() as usize;
                 let order = &self.order[side];
                 let team = &self.manual[side];
@@ -1395,6 +1413,61 @@ impl Board {
         w.set_imported_count(added);
         self.refresh_import_count(w);
     }
+    fn sync_live_selection(&self, w: &DraftWindow, event: &Event) {
+        let Event::Draft {
+            live,
+            allies,
+            fixed,
+            bans,
+            ..
+        } = event
+        else {
+            return;
+        };
+        let previous = match &self.event {
+            Some(Event::Draft { live, allies, .. }) => Some((live, allies)),
+            _ => None,
+        };
+        let local_lock = previous.is_some_and(|(old, locks)| {
+            old.local == live.local
+                && old.local_slot().is_some_and(|r| locks[r].is_none())
+                && live.local_slot().is_some_and(|r| allies[r].is_some())
+        });
+        if local_lock {
+            w.set_query(SharedString::new());
+            w.set_pool_only(false);
+            w.set_filter(-1);
+        }
+        let actor_changed = previous.is_none_or(|(old, _)| old.next != live.next);
+        if actor_changed || local_lock {
+            w.set_live_opponent(false);
+            w.set_live_position(-1);
+            if let Some(position) = live.ally_position(live.next) {
+                let role = live.slots[0][position];
+                w.set_opponent(false);
+                w.set_live_position(position as i32);
+                w.set_filter(if fixed[0][role] { role as i32 } else { -1 });
+            }
+        } else if let Some((old, _)) = previous {
+            // A session reorder must not move selection to a different player.
+            let side = w.get_live_opponent() as usize;
+            if let Some(Some(cell)) = old.cells[side].get(w.get_live_position() as usize) {
+                w.set_live_position(
+                    live.cells[side]
+                        .iter()
+                        .position(|c| *c == Some(*cell))
+                        .map_or(-1, |p| p as i32),
+                );
+            }
+        }
+        if bans.iter().any(|k| k == w.get_preview_key().as_str()) {
+            w.set_preview_key(SharedString::new());
+        }
+        if w.get_report_open() && bans.iter().any(|k| k == w.get_trial_pick().key.as_str()) {
+            w.invoke_close_reports();
+        }
+    }
+
     fn receive(&mut self, w: &DraftWindow, msg: Message) {
         match msg {
             Message::Pickable(ids) => {
@@ -1412,35 +1485,29 @@ impl Board {
                 }
                 #[cfg(windows)]
                 desktop::sync_game(w, self.event.as_ref(), &event);
-                if w.get_live() != matches!(event, Event::Draft { .. }) {
+                let entering_or_leaving = w.get_live() != matches!(event, Event::Draft { .. });
+                if entering_or_leaving {
                     self.overrides = Default::default();
                     clear_filters(w);
                     if w.get_live() {
                         w.set_opponent(w.get_manual_opponent());
                     }
                 }
-                let only_hovers = matches!((&self.event, &event),
-                    (Some(Event::Draft { allies: a, enemies: b, bans: c, fixed: d, next_ally_role: next, .. }),
-                     Event::Draft { allies, enemies, bans, fixed, next_ally_role, .. })
-                    if a == allies && b == enemies && c == bans && d == fixed && next == next_ally_role);
-                if !only_hovers || w.get_analyze_hovers() {
-                    w.set_card_menu(false);
-                    if w.get_live() || matches!(event, Event::Draft { .. }) {
-                        w.invoke_close_reports();
-                    }
-                    w.set_preview_key(SharedString::new());
-                }
-                if !only_hovers {
-                    if let Event::Draft {
-                        next_ally_role: Some(role),
-                        ..
-                    } = &event
-                    {
-                        w.set_opponent(false);
-                        w.set_filter(*role as i32);
-                    }
-                }
+                self.sync_live_selection(w, &event);
+                let old_teams = self.teams.clone();
+                let old_order = self.live_order.each_ref().map(|o| o.0);
                 self.event = Some(event);
+                self.render(w);
+                if entering_or_leaving
+                    || old_order != self.live_order.each_ref().map(|o| o.0)
+                    || old_teams != self.teams
+                {
+                    w.set_card_menu(false);
+                }
+                if entering_or_leaving || old_teams != self.teams {
+                    w.invoke_close_reports();
+                }
+                return;
             }
             Message::GridFavorites(mut favorites) => {
                 if !w.get_live() || self.prefs.disable_league_client_integration {
@@ -2297,7 +2364,173 @@ mod tests {
             hovers: Default::default(),
             fixed: [[true; 5]; 2],
             bans: vec![],
-            next_ally_role,
+            live: league::Live {
+                cells: [std::array::from_fn(|i| Some(i as i64)); 2],
+                next: next_ally_role.map(|r| r as i64),
+                ..Default::default()
+            },
+        }
+    }
+
+    fn shuffled_event() -> Event {
+        Event::Draft {
+            allies: Team::default(),
+            enemies: [Some("254".into()), Some("122".into()), None, None, None],
+            hovers: Default::default(),
+            fixed: [[true; 5], [false, false, true, true, true]],
+            bans: vec![],
+            live: league::Live {
+                slots: [[2, 4, 0, 1, 3], [1, 4, 0, 3, 2]],
+                cells: [[4, 0, 3, 1, 2], [9, 5, 7, 6, 8]].map(|team| team.map(Some)),
+                local: Some(4),
+                next: Some(4),
+            },
+        }
+    }
+
+    #[test]
+    fn live_turns_follow_cells_without_resetting_unrelated_browsing() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.set_ready(true);
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(980, 635));
+        let mut board = Board::default();
+        let mut event = shuffled_event();
+        let update =
+            |board: &mut Board, event: &Event| board.receive(&w, Message::League(event.clone()));
+        w.set_analyze_hovers(false);
+        update(&mut board, &event);
+        assert_eq!((w.get_live_position(), w.get_filter()), (0, 2));
+        assert_eq!(
+            w.get_ally_order().iter().collect::<Vec<_>>(),
+            [2, 4, 0, 1, 3]
+        );
+        click_at(&w, &screen, 40., 410.);
+        assert_eq!((w.get_live_position(), w.get_filter()), (2, 0));
+        w.set_query("ah".into());
+        w.set_pool_only(true);
+        if let Event::Draft { hovers, .. } = &mut event {
+            hovers[0][4] = Some("412".into());
+        }
+        update(&mut board, &event);
+        assert!(board.teams[0][4].is_none());
+        assert_eq!(
+            board.displayed[0][board.live_order[0].0[1]].as_deref(),
+            Some("412")
+        );
+        w.set_analyze_hovers(true);
+        board.render(&w);
+        assert_eq!(board.teams[0][4].as_deref(), Some("412"));
+        if let Event::Draft { allies, .. } = &mut event {
+            allies[3] = Some("22".into());
+        }
+        update(&mut board, &event);
+        assert!(w.get_pool_only() && w.get_query() == "ah");
+        if let Event::Draft { allies, live, .. } = &mut event {
+            allies[2] = Some("103".into());
+            live.next = Some(3);
+        }
+        update(&mut board, &event);
+        assert!(!w.get_pool_only() && w.get_query().is_empty());
+        assert_eq!((w.get_live_position(), w.get_filter()), (2, 0));
+        click_at(&w, &screen, 75., 222.);
+        assert_eq!(w.get_report_pick().key, "103");
+        assert_eq!(w.get_report_pick().slot, 2);
+        w.set_query("jin".into());
+        w.set_filter(1);
+        w.set_pool_only(true);
+        if let Event::Draft { bans, .. } = &mut event {
+            bans.push("157".into());
+        }
+        update(&mut board, &event);
+        assert!(w.get_report_open());
+        assert_eq!((w.get_live_position(), w.get_filter()), (2, 1));
+        w.invoke_close_reports();
+        let target = Rc::new(std::cell::Cell::new(None));
+        let action = target.clone();
+        w.on_stats(move |side, role| action.set(Some((side, role))));
+        click_at(&w, &screen, 30., 249.);
+        assert_eq!(target.get(), Some((false, 2)));
+        if let Event::Draft { live, .. } = &mut event {
+            live.next = Some(1);
+        }
+        w.set_filter(0);
+        update(&mut board, &event);
+        assert_eq!((w.get_live_position(), w.get_filter()), (3, 1));
+        assert!(w.get_pool_only() && w.get_query() == "jin");
+        if let Event::Draft { live, .. } = &mut event {
+            live.cells[0].swap(0, 3);
+            live.slots[0].swap(0, 3);
+        }
+        update(&mut board, &event);
+        assert_eq!((w.get_live_position(), w.get_filter()), (0, 1));
+        if let Event::Draft { live, fixed, .. } = &mut event {
+            live.next = Some(3);
+            fixed[0][0] = false;
+        }
+        update(&mut board, &event);
+        assert_eq!((w.get_live_position(), w.get_filter()), (2, -1));
+        assert!(w.get_allies().row_data(0).unwrap().unknown_role);
+        board.receive(&w, Message::League(Event::Lobby));
+        assert_eq!(w.get_live_position(), -1);
+        assert!(w.get_analyze_hovers() && !w.get_pool_only() && w.get_query().is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires published datasets in native/target"]
+    fn live_prediction_swaps_and_overrides_keep_session_owners() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        let mut board = Board::default();
+        board.receive(&w, Message::Loaded(Ok(fixture_data())));
+        let mut event = shuffled_event();
+        let owners = || {
+            w.get_enemy_order()
+                .iter()
+                .map(|r| {
+                    w.get_enemies()
+                        .row_data(r as usize)
+                        .unwrap()
+                        .key
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
+        };
+        let rows = || {
+            w.get_rows()
+                .iter()
+                .map(|r| (r.key, r.slot, r.tier, r.rate))
+                .collect::<Vec<_>>()
+        };
+        board.receive(&w, Message::League(event.clone()));
+        let before = (board.teams.clone(), w.get_ally_winrate(), rows());
+        assert!(!before.2.is_empty());
+        assert_eq!(owners(), ["122", "", "254", "", ""]);
+        if let Event::Draft { live, .. } = &mut event {
+            live.cells[1].swap(0, 2);
+            live.slots[1].swap(0, 2);
+        }
+        board.receive(&w, Message::League(event.clone()));
+        assert_eq!(owners(), ["254", "", "122", "", ""]);
+        assert_eq!((board.teams.clone(), w.get_ally_winrate(), rows()), before);
+        if let Event::Draft { enemies, .. } = &mut event {
+            enemies.swap(0, 1);
+        }
+        board.receive(&w, Message::League(event));
+        assert_eq!(owners(), ["122", "", "254", "", ""]);
+        let [a, _, b, _, _] = board.live_order[1].0;
+        board.move_slot(&w, 1, a, b);
+        assert_eq!(owners(), ["122", "", "254", "", ""]);
+        assert_eq!(board.teams[1][b].as_deref(), Some("122"));
+        assert_eq!(board.teams[1][a].as_deref(), Some("254"));
+        for role in 0..5 {
+            assert_eq!(
+                board.live_order[1].0[board.live_order[1].position(role)],
+                role
+            );
         }
     }
 
@@ -2602,7 +2835,7 @@ mod tests {
                 hovers: Default::default(),
                 fixed: [[false; 5]; 2],
                 bans: vec![],
-                next_ally_role: None,
+                live: Default::default(),
             }),
         );
         let first = &original[0];
@@ -2805,7 +3038,7 @@ mod tests {
             ],
             fixed: [[true; 5]; 2],
             bans: vec!["14".into()],
-            next_ally_role: None,
+            live: Default::default(),
         };
         board.manual = [
             ["86", "64", "103", "22", "412"],
@@ -3019,7 +3252,7 @@ mod tests {
                 ],
                 fixed: [[true; 5], [false; 5]],
                 bans: vec!["14".into()],
-                next_ally_role: None,
+                live: Default::default(),
             }),
         );
         assert!(w.get_live());

@@ -12,6 +12,38 @@ use std::{
 
 mod events;
 
+/// Session positions map to the input slots before prediction or local overrides.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Live {
+    pub slots: [[usize; 5]; 2],
+    pub cells: [[Option<i64>; 5]; 2],
+    pub local: Option<i64>,
+    pub next: Option<i64>,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self {
+            slots: [[0, 1, 2, 3, 4]; 2],
+            cells: [[None; 5]; 2],
+            local: None,
+            next: None,
+        }
+    }
+}
+
+impl Live {
+    pub fn local_slot(&self) -> Option<usize> {
+        self.ally_position(self.local)
+            .map(|position| self.slots[0][position])
+    }
+
+    pub fn ally_position(&self, cell: Option<i64>) -> Option<usize> {
+        let id = cell?;
+        self.cells[0].iter().position(|c| *c == Some(id))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Offline,
@@ -24,7 +56,7 @@ pub enum Event {
         hovers: [crate::draft::Team; 2],
         fixed: [[bool; 5]; 2],
         bans: Vec<String>,
-        next_ally_role: Option<usize>,
+        live: Live,
     },
 }
 
@@ -452,23 +484,35 @@ fn role(position: &str) -> Option<usize> {
 }
 
 fn picks(
-    mut players: Vec<Player>,
+    players: Vec<Player>,
+    order: &mut [usize; 5],
     local_cell: Option<i64>,
     unavailable: &mut HashSet<i64>,
 ) -> (crate::draft::Team, crate::draft::Team, [bool; 5]) {
     // Reserve even unpicked players' roles so later locks don't shift unknowns.
-    players.sort_by_key(|p| p.cell_id);
+    let mut players: Vec<_> = players.iter().take(5).enumerate().collect();
+    players.sort_by_key(|(_, p)| p.cell_id);
+    let mut vacant = players.len();
     let mut slots = [None; 5];
     let mut unknown = Vec::new();
-    for player in &players {
-        match player.assigned_position.as_deref().and_then(role) {
+    for player in players {
+        match player.1.assigned_position.as_deref().and_then(role) {
             Some(i) if slots[i].is_none() => slots[i] = Some(player),
             _ => unknown.push(player),
         }
     }
     let mut remaining = unknown.into_iter();
     let fixed = slots.map(|slot| slot.is_some());
-    let slots = slots.map(|slot| slot.or_else(|| remaining.next()));
+    for (role, slot) in slots.iter_mut().enumerate() {
+        *slot = slot.or_else(|| remaining.next());
+        if let Some((position, _)) = slot {
+            order[*position] = role;
+        } else {
+            order[vacant] = role;
+            vacant += 1;
+        }
+    }
+    let slots = slots.map(|slot| slot.map(|(_, player)| player));
     let locks = slots.map(|slot| slot?.champion_id.filter(|id| *id > 0));
     let hovers = std::array::from_fn(|i| {
         let player = slots[i]?;
@@ -487,25 +531,31 @@ fn parse_session(bytes: &[u8]) -> Option<Event> {
     Some(session_event(serde_json::from_slice(bytes).ok()?))
 }
 
-fn next_ally_pick_role(session: &Session) -> Option<usize> {
-    let action = session
+fn session_event(session: Session) -> Event {
+    let mut live = Live {
+        local: session.local_player_cell_id,
+        ..Live::default()
+    };
+    for (cells, team) in live
+        .cells
+        .iter_mut()
+        .zip([&session.my_team, &session.their_team])
+    {
+        for (cell, player) in cells.iter_mut().zip(team) {
+            *cell = player.cell_id;
+        }
+    }
+    if let Some(action) = session
         .actions
         .iter()
         .flatten()
-        .find(|action| action.kind == "pick" && !action.completed)?;
-    if action.is_ally_action != Some(true) {
-        return None;
+        .find(|a| a.kind == "pick" && !a.completed)
+    {
+        if action.is_ally_action == Some(true) && live.ally_position(action.actor_cell_id).is_some()
+        {
+            live.next = action.actor_cell_id;
+        }
     }
-    let cell = action.actor_cell_id?;
-    session
-        .my_team
-        .iter()
-        .find(|player| player.cell_id == Some(cell))
-        .and_then(|player| player.assigned_position.as_deref().and_then(role))
-}
-
-fn session_event(session: Session) -> Event {
-    let next_ally_role = next_ally_pick_role(&session);
     let mut bans: Vec<_> = session
         .actions
         .into_iter()
@@ -529,15 +579,21 @@ fn session_event(session: Session) -> Event {
             .filter_map(|player| player.champion_id),
     );
     let local = session.local_player_cell_id;
-    let (allies, ally_hovers, ours) = picks(session.my_team, local, &mut unavailable);
-    let (enemies, enemy_hovers, theirs) = picks(session.their_team, local, &mut unavailable);
+    let (allies, ally_hovers, ours) =
+        picks(session.my_team, &mut live.slots[0], local, &mut unavailable);
+    let (enemies, enemy_hovers, theirs) = picks(
+        session.their_team,
+        &mut live.slots[1],
+        local,
+        &mut unavailable,
+    );
     Event::Draft {
         allies,
         enemies,
         hovers: [ally_hovers, enemy_hovers],
         fixed: [ours, theirs],
         bans: bans.into_iter().map(|id| id.to_string()).collect(),
-        next_ally_role,
+        live,
     }
 }
 
@@ -662,13 +718,70 @@ mod tests {
                     [false, true, false, false, false]
                 ],
                 bans: vec![],
-                next_ally_role: None,
+                live: Live {
+                    slots: [[1, 4, 2, 3, 0], [2, 1, 0, 3, 4]],
+                    cells: [[None; 5], [Some(7), Some(5), Some(6), None, None]],
+                    ..Live::default()
+                },
             })
         );
     }
 
     #[test]
-    fn reports_the_next_ally_pick_role_only_for_ally_turns() {
+    fn live_identity_survives_role_sorting_and_ambiguous_actors() {
+        let mut session = serde_json::json!({
+            "localPlayerCellId": 4,
+            "myTeam": [
+                {"cellId":4,"assignedPosition":"middle","championPickIntent":103},
+                {"cellId":0,"assignedPosition":"utility","championPickIntent":412},
+                {"cellId":3,"assignedPosition":"top"},
+                {"cellId":1,"assignedPosition":"jungle"},
+                {"cellId":2,"assignedPosition":"bottom"}
+            ],
+            "theirTeam": [
+                {"cellId":9,"championId":122}, {"cellId":5,"assignedPosition":"utility"},
+                {"cellId":7,"championId":254}, {"cellId":6,"assignedPosition":"bottom"},
+                {"cellId":8,"assignedPosition":"middle"}
+            ],
+            "actions":[[{"type":"pick","completed":false,"isAllyAction":true,"actorCellId":4}]]
+        });
+        let parse = |value: &serde_json::Value| {
+            session_event(serde_json::from_value(value.clone()).unwrap())
+        };
+        let Event::Draft {
+            live,
+            hovers,
+            enemies,
+            fixed,
+            ..
+        } = parse(&session)
+        else {
+            unreachable!()
+        };
+        assert_eq!(live.slots, [[2, 4, 0, 1, 3], [1, 4, 0, 3, 2]]);
+        assert_eq!(live.local_slot(), Some(2));
+        assert_eq!(live.ally_position(live.next), Some(0));
+        assert_eq!(hovers[0], [None, None, None, None, Some("412".into())]);
+        assert_eq!(enemies[1].as_deref(), Some("122"));
+        assert_eq!(enemies[0].as_deref(), Some("254"));
+        assert_eq!(fixed[1], [false, false, true, true, true]);
+        for role in ["middle", ""] {
+            session["myTeam"][2]["assignedPosition"] = role.into();
+            session["myTeam"][0]["assignedPosition"] = role.into();
+            session["actions"][0][0]["actorCellId"] = 4.into();
+            let first = parse(&session);
+            session["actions"][0][0]["actorCellId"] = 3.into();
+            let second = parse(&session);
+            assert_ne!(first, second);
+            let Event::Draft { live, .. } = second else {
+                unreachable!()
+            };
+            assert_eq!(live.ally_position(live.next), Some(2));
+        }
+    }
+
+    #[test]
+    fn reports_the_next_actor_only_for_ally_turns() {
         let event = parse_session(
             br#"{
                 "myTeam": [
@@ -682,10 +795,11 @@ mod tests {
                 ]]
             }"#,
         );
-        let Some(Event::Draft { next_ally_role, .. }) = event else {
+        let Some(Event::Draft { live, .. }) = event else {
             panic!("expected draft")
         };
-        assert_eq!(next_ally_role, Some(0));
+        assert_eq!(live.next, Some(2));
+        assert_eq!(live.slots[0][live.ally_position(live.next).unwrap()], 0);
 
         let event = parse_session(
             br#"{
@@ -696,10 +810,10 @@ mod tests {
                 ]]
             }"#,
         );
-        let Some(Event::Draft { next_ally_role, .. }) = event else {
+        let Some(Event::Draft { live, .. }) = event else {
             panic!("expected draft")
         };
-        assert_eq!(next_ally_role, None);
+        assert_eq!(live.next, None);
     }
 
     #[test]

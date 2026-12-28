@@ -737,13 +737,18 @@ slint::slint! {
         public function suppress-hints() {
             root.hint-index = -1; root.waiting-for-movement = true; root.hover-note = "";
         }
-        function point-at(index: int, px: length, py: length) {
+        function point-at(index: int, px: length, py: length, include-base: bool) {
             if root.report-open || root.reading-open || (root.waiting-for-movement && abs(px - root.hint-x) < 0.1px && abs(py - root.hint-y) < 0.1px) { return; }
             root.waiting-for-movement = false;
             root.hint-x = px; root.hint-y = py;
             if root.hint-index != index && index >= 0 && index < root.rows.length {
-                root.hints = root.load-hints(root.opponent, root.rows[index]);
+                let row = root.rows[index];
+                root.hints = root.load-hints(root.opponent, row);
                 root.hint-index = index;
+                root.hover-note = row.pick.name + (row.unavailable ? " · Not pickable" : "") + (row.banned ? " · Banned" : "") + " · " + row.games + " games · Δ " + row.delta
+                    + (include-base ? " · Base " + row.champions : "")
+                    + (row.duo.name == "" ? "" : " · With " + row.duo.name + " " + row.duo.exact)
+                    + (row.matchup.name == "" ? "" : " · Vs " + row.matchup.name + " " + row.matchup.exact);
             }
         }
         callback load-report(bool, Pick, bool, Pick) -> Report;
@@ -759,7 +764,7 @@ slint::slint! {
         function begin-modal() {
             if !root.report-open && !root.reading-open {
                 root.report-search = root.draft-search-focused || (root.card-menu && root.restore-search);
-                root.hint-index = -1; keys.focus();
+                root.hint-index = -1; root.hover-note = ""; keys.focus();
             }
         }
         public function decompose(sample: Reading) {
@@ -1435,17 +1440,18 @@ slint::slint! {
                                 star := TouchArea { x: 0px; width: 37px; mouse-cursor: pointer; clicked => {root.favorite(row.key,row.slot);} }
                                 hit := TouchArea { x: star.width; width: preview.x - self.x; mouse-cursor: pointer;
                                     function update-pointer() {
-                                        if self.has-hover { root.point-at(i, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+                                        if self.has-hover {
+                                            root.point-at(i, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y,
+                                                root.show-advanced-winrates && !headings.show-base);
+                                        }
                                     }
                                     changed mouse-x => { self.update-pointer(); }
                                     changed mouse-y => { self.update-pointer(); }
                                     changed has-hover => {
                                         self.update-pointer();
-                                        if !self.has-hover && root.hint-index == i { root.hint-index = -1; }
-                                        root.hover-note = self.has-hover && !root.waiting-for-movement ? row.pick.name + (row.unavailable ? " · Not pickable" : "") + (row.banned ? " · Banned" : "") + " · " + row.games + " games · Δ " + row.delta
-                                            + (root.show-advanced-winrates && !headings.show-base ? " · Base " + row.champions : "")
-                                            + (row.duo.name == "" ? "" : " · With " + row.duo.name + " " + row.duo.exact)
-                                            + (row.matchup.name == "" ? "" : " · Vs " + row.matchup.name + " " + row.matchup.exact) : "";
+                                        if !self.has-hover && root.hint-index == i {
+                                            root.hint-index = -1; root.hover-note = "";
+                                        }
                                     }
                                     clicked => {
                                         if root.live {root.show-preview(row);} else {root.assign(row.key,row.slot);}
@@ -1458,7 +1464,10 @@ slint::slint! {
                                         commands: "M2 3 H22 M4 3 V17 H20 V3 M8 13 V10 M12 13 V6 M16 13 V8 M12 17 V20 M8 22 L12 20 L16 22";
                                     }
                                     press => {root.inspect(root.opponent, row.pick, true);}
-                                    changed hovered => { root.hover-note = self.hovered ? "Analysis · Ctrl+Enter for pick guide" : ""; }
+                                    changed hovered => {
+                                        if self.hovered { root.hint-index = -1; root.hover-note = "Analysis · Ctrl+Enter for pick guide"; }
+                                        else if root.hint-index < 0 { root.hover-note = ""; }
+                                    }
                                 }
                             }
                         }

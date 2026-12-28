@@ -2352,6 +2352,8 @@ mod tests {
         click(350., 260.);
         assert_eq!(action.take(), Some(("pick", "103".into(), 2)));
         assert_eq!(w.get_hint_index(), 0);
+        let note = w.get_hover_note();
+        assert!(!note.is_empty());
         w.invoke_suppress_hints();
         let point = |x| {
             w.window()
@@ -2360,15 +2362,26 @@ mod tests {
                 });
             platform::update_timers_and_animations();
         };
+        let mut replacement = w.get_rows().row_data(0).unwrap();
+        replacement.key = "238".into();
+        replacement.pick = Board::default().pick(Some("238"), 2);
+        replacement.games = "1234".into();
+        w.set_rows(model(vec![replacement]));
         point(350.);
         assert!(w.get_waiting_for_movement());
         assert_eq!(w.get_hint_index(), -1);
+        assert!(w.get_hover_note().is_empty());
         point(351.);
         assert_eq!(w.get_hint_index(), 0);
+        assert_ne!(w.get_hover_note(), note);
+        assert!(w.get_hover_note().contains("1234 games"));
+        point(196.);
+        assert_eq!(w.get_hint_index(), -1);
+        assert!(w.get_hover_note().is_empty());
         click(770., 260.);
         assert_eq!(action.take(), None);
         assert!(w.get_report_open() && !w.get_analysis());
-        assert_eq!(w.get_report_pick().key, "103");
+        assert_eq!(w.get_report_pick().key, "238");
         assert!(w.get_preview_key().is_empty());
         w.invoke_close_reports();
         assert!(w.get_pool_only() && w.get_sort_descending());

@@ -97,5 +97,5 @@ jobs:
           fi
           sha256sum --check SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --latest=false \
-            --title "DraftGap+ Native $VERSION" --notes-file INSTALL.md \
+            --title "DraftGap+ $VERSION" --notes-file INSTALL.md \
             "DraftGapPlus-$VERSION-windows-x86_64.msi" native-windows-x86_64.json SHA256SUMS.txt INSTALL.md

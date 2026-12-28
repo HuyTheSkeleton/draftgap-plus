@@ -1,4 +1,4 @@
-# DraftGap+ Native (Windows preview)
+# DraftGap+ (Windows preview)
 
 This standalone Rust/Slint preview is separate from the Tauri app. It supports manual drafts and read-only Windows League champion select (locked picks, bans and optional hover analysis). It defaults to medium risk and a 7,500 weekly game threshold. Application updates are not yet implemented.
 

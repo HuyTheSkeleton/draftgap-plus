@@ -18,7 +18,7 @@ This project is a personal fork and is **not** affiliated with the original Draf
 
 Full credit belongs to the original creator for the core architecture and logic. I have modified this version to suit my personal drafting preferences and am sharing it for educational purposes.
 
-## 🖥️ Windows desktop app (native)
+## 🖥️ DraftGap+ for Windows
 
 The primary desktop app is the Rust/Slint build in `native/`. It is a standalone Windows executable with its own settings, window placement, tray icon, startup entry and update-key contract. It supports manual drafts and read-only League of Legends champion select (locked picks, bans and optional hover analysis), and does not need Node.js, pnpm, Tauri or frontend files to build or run.
 
@@ -55,7 +55,7 @@ The native app is a separate desktop app, **not a downgrade** from Tauri `v4.6.0
 
 1. Exit Tauri completely, including its tray icon (right-click the tray icon → **Exit**), and confirm no DraftGap process remains.
 2. If Tauri's **Start with Windows** is enabled, turn it off (or disable its startup entry) so only one DraftGap+ app starts at sign-in.
-3. Install and launch the native app, then verify the window, tray icon, Settings and favorites. Native does not silently remove or convert Tauri preferences.
+3. Install the Rust/Slint build and launch **DraftGap+** from Start. The older Tauri package is named **DraftGapPlus**. Verify the window, tray icon, settings and favorites.
 4. Optionally uninstall Tauri from Windows Settings → Apps after the native app is verified.
 
 Keep the previous Tauri installer and its user data available for rollback. Native preferences such as favorites start separate; a compatible automatic or explicit import is not promised and would be a separate, explicitly reviewed step.

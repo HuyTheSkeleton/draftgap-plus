@@ -15,6 +15,9 @@ function PropertyValue([string]$Name) {
 if ($db.SummaryInformation(0).Property(7) -notlike 'x64;*') { throw 'Expected an x64 MSI' }
 if (PropertyValue 'ALLUSERS') { throw 'Expected a per-user MSI' }
 if ((PropertyValue 'ProductVersion') -ne $Version) { throw 'Wrong MSI version' }
+if ((PropertyValue 'ProductName') -cne 'DraftGap+') { throw 'Expected DraftGap+ in Apps & Features' }
+$shortcut = Read-Column "SELECT ``Name`` FROM ``Shortcut`` WHERE ``Directory_`` = 'ProgramMenuFolder'"
+if (($shortcut -split '\|')[-1] -cne 'DraftGap+') { throw 'Expected DraftGap+ in the Start menu' }
 if ((PropertyValue 'UpgradeCode') -ne '{B554BB31-3E47-4795-ADAD-D06BE04B0351}') { throw 'Wrong upgrade family' }
 $product = [guid](PropertyValue 'ProductCode')
 if ($product -eq [guid]::Empty) { throw 'Missing ProductCode' }

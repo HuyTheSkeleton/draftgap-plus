@@ -4,9 +4,10 @@ $installer = New-Object -ComObject WindowsInstaller.Installer
 $db = $installer.OpenDatabase((Resolve-Path -LiteralPath $Path).Path, 0)
 function Read-Column([string]$Query) {
     $view = $db.OpenView($Query)
-    $view.Execute()
+    # Discard COM method return values; only database rows belong in the pipeline.
+    [void]$view.Execute()
     while ($row = $view.Fetch()) { $row.StringData(1) }
-    $view.Close()
+    [void]$view.Close()
 }
 function PropertyValue([string]$Name) {
     Read-Column ("SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = '$Name'")

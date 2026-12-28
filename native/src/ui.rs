@@ -166,12 +166,16 @@ slint::slint! {
         in property <int> slot;
         in property <float> probability;
         in property <bool> active;
+        in property <bool> locked;
         callback press();
         width: 20px; height: 34px;
         VerticalLayout {
             alignment: center; spacing: 0px;
             RoleIcon { slot: root.slot; width: 18px; height: 18px; opacity: root.active ? 1 : 0.5; }
-            Label { text: round(root.probability * 100) + "%"; font-size: 9px; horizontal-alignment: center; color: root.active ? Theme.text : Theme.muted; }
+            if !root.locked : Label { text: round(root.probability * 100) + "%"; font-size: 9px; horizontal-alignment: center; color: root.active ? Theme.text : Theme.muted; }
+            if root.locked : Path { width: 12px; height: 12px; viewbox-width: 16; viewbox-height: 16;
+                stroke: Theme.text; stroke-width: 1.5px; commands: "M3 7 H13 V14 H3 Z M5 7 V5 A3 3 0 0 1 11 5 V7";
+            }
         }
         hit := TouchArea { mouse-cursor: pointer; clicked => { root.press(); } }
     }
@@ -493,8 +497,9 @@ slint::slint! {
         callback remove();
         callback stats();
         callback lock_role(int);
+        callback options();
         property <bool> filled: pick.key != "";
-        property <bool> show-actions: root.filled && (area.has-hover || build.hovered || remove-button.hovered);
+        out property <bool> show-actions: root.filled && (area.has-hover || build.hovered || remove-button.hovered || more.hovered);
         min-height: 78px; vertical-stretch: 1; clip: true;
         background: selected ? accent.with-alpha(0.15) : area.has-hover || root.show-actions ? Theme.surface : Theme.primary;
         animate background { duration: Theme.feedback; easing: ease-in-out; }
@@ -514,9 +519,13 @@ slint::slint! {
             animate background { duration: Theme.feedback; easing: ease-out; }
         }
         Label {
-            x: 8px; y: 4px; height: 34px; width: parent.width - (root.show-actions && !root.live ? 42px : 16px);
+            x: 8px; y: 4px; height: 34px; width: parent.width - (root.filled && !root.pick.hovering ? 38px : 16px);
             text: root.filled ? root.pick.name.to-uppercase() : "PICK " + (root.slot + 1);
             font-size: parent.width < 190px ? 21px : 24px;
+        }
+        area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { if root.filled && !root.pick.hovering { root.inspect(); } else { root.choose(); } }
         }
         if root.filled : Rectangle {
             x: parent.width - self.width - 2px; y: parent.height - self.height - 2px;
@@ -525,6 +534,7 @@ slint::slint! {
                 spacing: 1px;
                 for role in root.pick.roles : RoleProbCell {
                     slot: role.slot; probability: role.probability; active: role.slot == root.pick.slot;
+                    locked: root.pick.pinned && !root.live;
                     press => { root.lock_role(role.slot); }
                 }
             }
@@ -532,29 +542,31 @@ slint::slint! {
         if root.live && !root.filled && (root.selected || area.has-hover) : RoleIcon {
             slot: root.slot; width: 38px; height: 38px; x: parent.width - self.width - 5px; y: parent.height - self.height - 2px;
         }
-        if root.pick.hovering || root.pick.pinned : Label {
+        if root.pick.hovering || (root.live && root.pick.pinned) : Label {
             x: 5px; y: 38px; height: 16px; width: 80px;
             horizontal-alignment: left; font-size: 11px;
             text: root.pick.hovering ? "HOVER" : "SET";
             color: root.pick.hovering ? Theme.gold : Theme.text;
         }
-        area := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { if root.filled && !root.pick.hovering { root.inspect(); } else { root.choose(); } }
-        }
         build := FlatAction {
             visible: root.filled; opacity: root.show-actions ? 1 : 0;
             animate opacity { duration: Theme.feedback; easing: ease-out; }
-            x: 6px; y: parent.height - 34px; width: 50px; height: 30px;
+            x: 4px; y: parent.height - 34px; width: 48px; height: 30px;
             caption: "Build"; size: Theme.small; active: true;
             background: #141414e6; border-radius: 4px; press => { root.stats(); }
         }
         remove-button := FlatAction {
             visible: root.filled && !root.live; opacity: root.show-actions ? 1 : 0;
             animate opacity { duration: Theme.feedback; easing: ease-out; }
-            x: parent.width - 34px; y: 5px; width: 30px; height: 30px;
+            x: parent.width - 60px; y: 5px; width: 30px; height: 30px;
             caption: "×"; accessible-label: "Remove " + root.pick.name; size: 22px; active: true;
             background: #141414e6; border-radius: 4px; press => { root.remove(); }
+        }
+        more := FlatAction {
+            visible: root.filled && !root.pick.hovering;
+            x: parent.width - 29px; y: 5px; width: 26px; height: 30px;
+            caption: "⋮"; size: 24px; accessible-label: root.pick.name + " options";
+            background: #141414aa; border-radius: 4px; press => { root.options(); }
         }
     }
     component Sidebar inherits Rectangle {
@@ -578,6 +590,8 @@ slint::slint! {
         callback remove(int);
         callback stats(int);
         callback lock_role(int, int);
+        callback options(int, int);
+        callback hover(int, bool);
         background: Theme.panel;
         VerticalLayout {
             spacing: 0px;
@@ -602,7 +616,14 @@ slint::slint! {
                 choose => { root.choose(i); } inspect => { root.inspect(self.pick.key); }
                 remove => { root.remove(role); } stats => { root.stats(role); }
                 lock_role(target) => { root.lock_role(role, target); }
+                options => { root.options(role, i); }
+                changed show-actions => { root.hover(role, self.show-actions && !self.pick.hovering); }
             }
+        }
+        if !root.live : FlatAction {
+            x: parent.width - 28px; y: 6px; width: 26px; height: 32px;
+            caption: "⋮"; size: 24px; accessible-label: root.heading + " team options";
+            press => { root.options(-1, -1); }
         }
     }
     component Segment inherits FlatAction {
@@ -637,7 +658,8 @@ slint::slint! {
         changed analysis => { keys.focus(); }
         property <int> pool-search-request;
         property <bool> restore-search;
-        property <bool> draft-search-focused;
+        out property <bool> draft-search-focused;
+        public function focus-search() { root.search-request += 1; }
         property <int> menu-index;
         function open-settings() {
             root.restore-search = root.draft-search-focused;
@@ -784,12 +806,28 @@ slint::slint! {
         callback assign(string,int);
         callback remove(bool,int);
         callback reset();
+        callback reset-team(bool);
+        in-out property <bool> card-menu;
+        property <bool> hovered-enemy;
+        property <int> hovered-role: -1;
+        function hover-card(enemy: bool, role: int, entered: bool) {
+            if entered { root.hovered-enemy = enemy; root.hovered-role = role; }
+            else if root.hovered-enemy == enemy && root.hovered-role == role { root.hovered-role = -1; }
+        }
+        property <bool> menu-enemy;
+        property <int> menu-role;
+        property <int> menu-position;
+        property <Pick> menu-pick: root.menu-enemy ? root.enemies[max(0, root.menu-role)] : root.allies[max(0, root.menu-role)];
+        function open-card-menu(enemy: bool, role: int, position: int) {
+            root.menu-enemy = enemy; root.menu-role = role; root.menu-position = position;
+            root.card-menu = true; keys.focus();
+        }
         callback stats(bool,int);
         function select-side(enemy: bool, slot: int) {
             root.focus-key = ""; root.preview-key = ""; root.analysis = false; root.settings-open = false;
             root.opponent = enemy;
                         if !root.live { root.manual-opponent = enemy; root.manual-position = slot; }
-                        root.filter = root.live ? slot : -1; root.query = ""; root.refresh();
+                        root.filter = root.live ? slot : -1; root.query = ""; root.pool-only = false; root.refresh();
         }
         function navigate(event: KeyEvent) -> EventResult {
             if root.analysis || root.settings-open || !root.ready || event.modifiers.shift { return reject; }
@@ -819,6 +857,20 @@ slint::slint! {
         }
         function shortcut(event: KeyEvent) -> EventResult {
             if event.modifiers.alt || event.modifiers.meta { return reject; }
+            let role = root.card-menu ? root.menu-role : root.hovered-role;
+            let enemy = root.card-menu ? root.menu-enemy : root.hovered-enemy;
+            if role >= 0 && !event.modifiers.control && !event.repeat && (root.card-menu ||
+                (!root.draft-search-focused && !root.settings-open && !root.filters-open && !root.options-open && !root.shortcuts-open && !root.faq-open)) {
+                if event.text == "b" { root.card-menu = false; root.stats(enemy, role); return accept; }
+                if event.text == "f" { root.card-menu = false; root.inspect-pick(enemy, enemy ? root.enemies[role].key : root.allies[role].key); return accept; }
+                if !root.live && (event.text == "r" || event.text == Key.Delete || event.text == Key.Backspace) {
+                    root.card-menu = false; root.remove(enemy, role); return accept;
+                }
+            }
+            if root.card-menu {
+                if event.text == Key.Escape { root.card-menu = false; }
+                return accept;
+            }
             if root.filters-open {
                 if event.text == Key.Escape { root.filters-open = false; }
                 else if event.text == Key.RightArrow || event.text == Key.Tab { root.filter-index = mod(root.filter-index + 1, 4); }
@@ -954,6 +1006,8 @@ slint::slint! {
                     inspect(key) => {root.inspect-pick(false,key);}
                     choose(i) => { root.select-side(false,i); } remove(i) => { root.remove(false,i); } stats(i) => {root.stats(false,i);}
                     lock_role(slot, target) => { root.lock_role(false, slot, target); }
+                    options(role, position) => { root.open-card-menu(false, role, position); }
+                    hover(role, entered) => { root.hover-card(false, role, entered); }
                 }
                 VerticalLayout {
                     horizontal-stretch: 4; padding-left: 15px; padding-right: 15px; spacing: 10px;
@@ -1216,7 +1270,7 @@ slint::slint! {
                         if !root.opponent : FlatAction {
                             x: 0px; width: 34px; accessible-label: "Favorites only";
                             Label { text: "★"; color: root.pool-only ? Theme.gold : parent.ink; font-size: 23px; horizontal-alignment: center; }
-                            press => { root.pool-only = !root.pool-only; root.save-settings(); }
+                            press => { root.pool-only = !root.pool-only; root.refresh(); }
                             if self.hovered : HoverTip { x: 0px; y: -24px; caption: root.pool-only ? "Show all suggestions" : "Favorites only"; }
                         }
                         Rectangle { height: 1px; y: parent.height - 1px; background: Theme.border; }
@@ -1281,6 +1335,35 @@ slint::slint! {
                     inspect(key) => {root.inspect-pick(true,key);}
                     choose(i) => { root.select-side(true,i); } remove(i) => { root.remove(true,i); } stats(i) => {root.stats(true,i);}
                     lock_role(slot, target) => { root.lock_role(true, slot, target); }
+                    options(role, position) => { root.open-card-menu(true, role, position); }
+                    hover(role, entered) => { root.hover-card(true, role, entered); }
+                }
+            }
+        }
+        if root.card-menu : Rectangle {
+            TouchArea { clicked => { root.card-menu = false; } }
+            Rectangle {
+                width: 232px; height: root.menu-role < 0 ? 92px : root.live ? 180px : 218px;
+                x: root.menu-enemy ? root.width * 5 / 6 - self.width : root.width / 6;
+                y: root.menu-role < 0 ? 64px : min(root.height - self.height - 8px, 180px + root.menu-position * (root.height - 180px) / 5);
+                background: Theme.surface; border-color: Theme.border; border-width: 1px; border-radius: 7px;
+                TouchArea {}
+                VerticalLayout { padding: 10px; spacing: 6px;
+                    Label { height: 26px; font-size: 19px; font-weight: 600;
+                        text: root.menu-role < 0 ? (root.menu-enemy ? "Opponent team" : "Ally team") : root.menu-pick.name; }
+                    if root.menu-role < 0 : Chip { caption: "Reset team"; press => { root.card-menu = false; root.reset-team(root.menu-enemy); } }
+                    if root.menu-role >= 0 && !root.live : Chip { caption: "Reset pick    R"; press => { root.card-menu = false; root.remove(root.menu-enemy, root.menu-role); } }
+                    if root.menu-role >= 0 : Chip { caption: root.provider + "    B"; press => { root.card-menu = false; root.stats(root.menu-enemy, root.menu-role); } }
+                    if root.menu-role >= 0 : Chip { caption: "Analysis    F"; press => { root.card-menu = false; root.inspect-pick(root.menu-enemy, root.menu-pick.key); } }
+                    if root.menu-role >= 0 : Label { height: 18px; color: Theme.muted; text: !root.live && root.menu-pick.pinned ? "Click locked role to unlock" : "Lock role"; }
+                    if root.menu-role >= 0 : HorizontalLayout { height: 32px;
+                        for title[i] in ["Top", "Jungle", "Mid", "Bottom", "Support"] : FlatAction {
+                            accessible-label: title; active: root.menu-pick.pinned && root.menu-role == i;
+                            background: self.active ? Theme.ally.with-alpha(0.25) : self.hovered ? Theme.border : transparent;
+                            RoleIcon { slot: i; width: 24px; height: 24px; opacity: parent.active || parent.hovered ? 1 : 0.65; }
+                            press => { root.card-menu = false; root.lock_role(root.menu-enemy, root.menu-role, i); }
+                        }
+                    }
                 }
             }
         }
@@ -1405,8 +1488,8 @@ slint::slint! {
                             Label { text: "FAVORITE CHAMPIONS"; font-size: 22px; font-weight: 600; }
                             HorizontalLayout { height: 32px;
                                 Label { text: root.pool-count + " saved for this role"; color: Theme.gold; horizontal-stretch: 1; }
-                                Label { text: "Favorites only"; }
-                                Switch { checked <=> root.pool-only; toggled => { root.save-settings(); } }
+                                Label { text: "Favorites only (temporary)"; }
+                                Switch { checked <=> root.pool-only; toggled => { root.refresh(); } }
                             }
                             HorizontalLayout { height: 32px; spacing: 5px;
                                 for role[i] in ["Top", "Jungle", "Mid", "ADC", "Support"] : SettingButton {

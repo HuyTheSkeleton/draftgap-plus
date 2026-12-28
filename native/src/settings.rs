@@ -34,7 +34,6 @@ pub struct Settings {
     pub analyze_hovers: bool,
     pub auto_minimize: bool,
     pub favorites_first: bool,
-    pub pool_only: bool,
     pub unavailable: Unavailable,
     pub ban_placement: Unavailable,
     pub show_advanced_winrates: bool,
@@ -50,7 +49,6 @@ impl Default for Settings {
             analyze_hovers: false,
             auto_minimize: false,
             favorites_first: false,
-            pool_only: false,
             unavailable: Unavailable::Bottom,
             ban_placement: Unavailable::Bottom,
             show_advanced_winrates: true,
@@ -150,7 +148,7 @@ mod tests {
         ));
         let mut prefs = Settings {
             site: "U.GG".into(),
-            pool_only: true,
+            favorites_first: true,
             unavailable: Unavailable::Hidden,
             analyze_hovers: true,
             auto_minimize: true,
@@ -160,13 +158,18 @@ mod tests {
         prefs.toggle("103", 2);
         prefs.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), prefs);
+        assert!(!fs::read_to_string(&path).unwrap().contains("pool_only"));
         prefs.toggle("103", 0);
         prefs.toggle("103", 2);
         prefs.save(&path).unwrap();
         let loaded = Settings::load(&path).unwrap();
         assert!(loaded.pool[0].contains("103"));
         assert!(!loaded.pool[2].contains("103"));
-        fs::write(&path, br#"{"scoring":{"min_games":0,"risk":99}}"#).unwrap();
+        fs::write(
+            &path,
+            br#"{"pool_only":true,"scoring":{"min_games":0,"risk":99}}"#,
+        )
+        .unwrap();
         let legacy = Settings::load(&path).unwrap();
         assert_eq!(legacy.scoring, Scoring::default());
         assert!(!legacy.auto_minimize);

@@ -103,6 +103,7 @@ struct Board {
     search_names: HashMap<String, String>,
     manual: [Team; 2],
     order: [PickOrder; 2],
+    unlocked: HashSet<String>,
     overrides: [Team; 2],
     event: Option<Event>,
     pickable: Option<HashSet<String>>,
@@ -181,7 +182,7 @@ fn metric(title: &str, rate: f64, absolute: bool) -> Metric {
 }
 impl Board {
     fn move_slot(&mut self, w: &DraftWindow, side: usize, source: usize, target: usize) {
-        if source >= 5 || target >= 5 || source == target {
+        if source >= 5 || target >= 5 {
             return;
         }
         if let Some(Event::Draft {
@@ -192,7 +193,7 @@ impl Board {
             let Some(key) = self.teams[side][source].clone() else {
                 return;
             };
-            if !locks.contains(&Some(key.clone())) {
+            if source == target || !locks.contains(&Some(key.clone())) {
                 return;
             }
             // Key pins by champion rather than LCU cell so a fresh prediction can't undo a correction.
@@ -202,12 +203,48 @@ impl Board {
                 .filter(|k| locks.iter().flatten().any(|v| v == k));
             self.overrides[side][target] = Some(key);
         } else {
-            self.manual[side].swap(source, target);
-            let order = &mut self.order[side];
-            let (a, b) = (order.position(source), order.position(target));
-            order.0.swap(a, b);
+            let Some(key) = &self.manual[side][source] else {
+                return;
+            };
+            if source == target {
+                if !self.unlocked.remove(key) {
+                    self.unlocked.insert(key.clone());
+                }
+            } else {
+                self.unlocked.remove(key);
+                if let Some(displaced) = &self.manual[side][target] {
+                    self.unlocked.insert(displaced.clone());
+                }
+                self.swap_roles(side, source, target);
+            }
         }
         self.render(w);
+    }
+    fn swap_roles(&mut self, side: usize, source: usize, target: usize) {
+        self.manual[side].swap(source, target);
+        let order = &mut self.order[side];
+        let (a, b) = (order.position(source), order.position(target));
+        order.0.swap(a, b);
+    }
+    fn predict_manual(&mut self, side: usize) {
+        let team = &self.manual[side];
+        let fixed = team
+            .each_ref()
+            .map(|key| key.as_ref().is_some_and(|k| !self.unlocked.contains(k)));
+        self.role_probs[side].clear();
+        if !team.iter().flatten().any(|k| self.unlocked.contains(k)) {
+            return;
+        }
+        let Some(data) = &self.data else { return };
+        let (predicted, probabilities) = data.current.predict_roles(team, fixed);
+        self.role_probs[side] = probabilities;
+        // Apply the permutation to scoring roles without moving any cards.
+        for (target, key) in predicted.iter().enumerate() {
+            if key.is_some() && self.manual[side][target] != *key {
+                let source = self.manual[side].iter().position(|k| k == key).unwrap();
+                self.swap_roles(side, source, target);
+            }
+        }
     }
     fn assign(&mut self, w: &DraftWindow, key: &str, slot: i32) {
         let i = w.get_manual_opponent() as usize;
@@ -225,6 +262,7 @@ impl Board {
         self.order[i].0.swap(position, old_position);
         self.manual[i][slot as usize] = Some(key.to_string());
         w.set_filter(-1);
+        w.set_pool_only(false);
         w.set_query(SharedString::new());
         let side = if self.order[i].first_empty(&self.manual[i]).is_some() {
             i
@@ -237,19 +275,46 @@ impl Board {
             w.set_manual_position(next as i32);
         } else {
             w.set_manual_position(-1);
+            w.set_analysis(true);
+            w.set_category(-1);
         }
         self.render(w);
+        if !w.get_analysis() {
+            w.invoke_focus_search();
+        }
     }
     fn remove(&mut self, w: &DraftWindow, enemy: bool, role: usize) {
         if w.get_live() {
             return;
         }
         let side = enemy as usize;
-        self.manual[side][role] = None;
+        if let Some(key) = self.manual[side][role].take() {
+            self.unlocked.remove(&key);
+        }
         clear_filters(w);
         w.set_opponent(enemy);
         w.set_manual_opponent(enemy);
         w.set_manual_position(self.order[side].position(role) as i32);
+        self.render(w);
+    }
+    fn reset(&mut self, w: &DraftWindow, team: Option<usize>) {
+        if w.get_live() {
+            return;
+        }
+        for side in 0..2 {
+            if team.is_some_and(|i| i != side) {
+                continue;
+            }
+            for key in self.manual[side].iter().flatten() {
+                self.unlocked.remove(key);
+            }
+            self.manual[side] = Team::default();
+            self.order[side] = PickOrder::default();
+        }
+        clear_filters(w);
+        w.set_manual_position(0);
+        w.set_manual_opponent(team == Some(1));
+        w.set_opponent(team == Some(1));
         self.render(w);
     }
     fn pick_build(&self, enemy: bool, role: usize, provider: &str) -> Option<String> {
@@ -755,6 +820,8 @@ impl Board {
                             if let Some(Event::Draft { hovers, .. }) = &self.event {
                                 pick.pinned = self.overrides[i][slot] == *key;
                                 pick.hovering = hovers[i].contains(key);
+                            } else {
+                                pick.pinned = !self.unlocked.contains(k);
                             }
                             pick.roles = model(
                                 self.role_probs[i]
@@ -794,6 +861,14 @@ impl Board {
         w.set_enemies(side(1));
     }
     fn render(&mut self, w: &DraftWindow) {
+        if !matches!(self.event, Some(Event::Draft { .. })) {
+            self.predict_manual(0);
+            self.predict_manual(1);
+            let role = w.get_filter() as usize;
+            if role < 5 && self.manual[w.get_opponent() as usize][role].is_some() {
+                w.set_filter(-1);
+            }
+        }
         let disabled = self.prefs.disable_league_client_integration;
         let bans = match &self.event {
             Some(Event::Draft {
@@ -976,6 +1051,7 @@ impl Board {
         }
         let query = normalize(&w.get_query());
         let role = w.get_filter();
+        let favorites_only = i == 0 && w.get_pool_only();
         let suggestions = scores
             .suggestions
             .get_or_init(|| scoring.suggestions(&data.current, &data.history, team, enemy));
@@ -984,9 +1060,7 @@ impl Board {
             .iter()
             .filter(|s| {
                 (role < 0 || role == s.role as i32)
-                    && (w.get_opponent()
-                        || !self.prefs.pool_only
-                        || self.prefs.pool[s.role].contains(&s.key))
+                    && (!favorites_only || self.prefs.pool[s.role].contains(&s.key))
                     && (query.is_empty() || self.search_names[&s.key].contains(&query))
             })
             .filter_map(|s| {
@@ -1126,6 +1200,7 @@ impl Board {
                     (Some(Event::Draft{allies:a,enemies:b,bans:c,fixed:d,..}),Event::Draft{allies,enemies,bans,fixed,..})
                     if a==allies && b==enemies && c==bans && d==fixed);
                 if !only_hovers || w.get_analyze_hovers() {
+                    w.set_card_menu(false);
                     w.set_preview_key(SharedString::new());
                 }
                 if !only_hovers {
@@ -1201,6 +1276,7 @@ impl Board {
     }
 }
 fn clear_filters(w: &DraftWindow) {
+    w.set_pool_only(false);
     w.set_category(0);
     w.set_focus_key(SharedString::new());
     w.set_analysis(false);
@@ -1248,7 +1324,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     w.set_auto_minimize(preferences.auto_minimize);
     w.set_disable_lcu(preferences.disable_league_client_integration);
     w.set_site_index(preferences.site_index() as i32);
-    w.set_pool_only(preferences.pool_only);
+
     w.set_unavailable_mode(preferences.unavailable as i32);
     w.set_ban_placement(preferences.ban_placement as i32);
     w.set_favorites_first(preferences.favorites_first);
@@ -1302,7 +1378,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .get(w.get_site_index() as usize)
             .unwrap_or(&SITES[0])
             .to_string();
-        prefs.pool_only = w.get_pool_only();
         prefs.unavailable = settings::Unavailable::from_index(w.get_unavailable_mode());
         prefs.ban_placement = settings::Unavailable::from_index(w.get_ban_placement());
         prefs.favorites_first = w.get_favorites_first();
@@ -1324,6 +1399,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             board.pickable = None;
             board.overrides = Default::default();
             clear_filters(&w);
+            w.set_opponent(w.get_manual_opponent());
         }
         board.render(&w);
     });
@@ -1407,18 +1483,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let state = board.clone();
     let weak = window.as_weak();
-    window.on_reset(move || {
-        let w = weak.unwrap();
-        if w.get_live() {
-            return;
-        }
-        let mut board = state.borrow_mut();
-        board.manual = Default::default();
-        board.order = Default::default();
-        w.set_manual_opponent(false);
-        w.set_manual_position(0);
-        clear_filters(&w);
-        board.render(&w);
+    window.on_reset(move || state.borrow_mut().reset(&weak.unwrap(), None));
+    let state = board.clone();
+    let weak = window.as_weak();
+    window.on_reset_team(move |enemy| {
+        state
+            .borrow_mut()
+            .reset(&weak.unwrap(), Some(enemy as usize))
     });
     let weak = window.as_weak();
     window.on_stats(move |enemy, role| {
@@ -1620,10 +1691,27 @@ mod tests {
         click(30., 437.);
         assert_eq!(action.take(), Some(("build", false, 2)));
         click(145., 384.);
+        assert!(w.get_card_menu());
+        click(250., 426.);
+        assert!(!w.get_card_menu());
+        assert_eq!(action.take(), Some(("remove", false, 2)));
+        click(116., 384.);
         assert_eq!(action.take(), Some(("remove", false, 2)));
         assert!(!w.get_analysis());
+        platform::update_timers_and_animations();
+        w.window()
+            .dispatch_event(platform::WindowEvent::KeyPressed { text: "b".into() });
+        w.window()
+            .dispatch_event(platform::WindowEvent::KeyReleased { text: "b".into() });
+        assert_eq!(action.take(), Some(("build", false, 2)));
+        let reset = action.clone();
+        w.on_reset_team(move |enemy| reset.set(Some(("reset", enemy, -1))));
+        click(148., 79.);
+        assert!(w.get_card_menu());
+        click(245., 125.);
+        assert_eq!(action.take(), Some(("reset", false, -1)));
         w.set_live(true);
-        click(145., 384.);
+        click(116., 384.);
         assert_eq!(action.get(), None);
         assert_eq!(w.get_focus_key(), "103");
     }
@@ -1775,6 +1863,18 @@ mod tests {
         assert!(w.get_opponent());
         assert_eq!(board.manual[1][4].as_deref(), Some("10"));
         assert_eq!(w.get_manual_position(), -1);
+        assert!(w.get_analysis());
+        board.move_slot(&w, 1, 4, 4);
+        w.set_pool_only(true);
+        board.reset(&w, Some(1));
+        assert!(board.manual[0].iter().all(Option::is_some));
+        assert!(board.manual[1].iter().all(Option::is_none));
+        assert!(board.unlocked.is_empty());
+        assert!(w.get_manual_opponent() && !w.get_analysis() && !w.get_pool_only());
+        assert_eq!(w.get_manual_position(), 0);
+        board.reset(&w, None);
+        assert!(!w.get_manual_opponent());
+        assert!(board.manual.iter().flatten().all(Option::is_none));
     }
 
     #[test]
@@ -1941,7 +2041,11 @@ mod tests {
                 .iter()
                 .find(|r| r.key == key && r.slot == role)
                 .unwrap();
+            w.set_pool_only(true);
             board.assign(&w, key, role);
+            platform::update_timers_and_animations();
+            assert!(w.get_draft_search_focused());
+            assert!(!w.get_pool_only());
             assert_eq!(w.get_ally_rate(), row.rate);
         }
         assert_eq!(w.get_manual_position(), 2);
@@ -1963,10 +2067,18 @@ mod tests {
         board.move_slot(&w, 0, 2, 4);
         assert_eq!(board.manual[0][4].as_deref(), Some("103"));
         assert_eq!(board.order[0].position(4), 0);
-        board.move_slot(&w, 0, 4, 2);
+        assert!(board.unlocked.contains("111"));
+        assert_eq!(board.manual[0][board.order[0].0[1]].as_deref(), Some("111"));
+        board.move_slot(&w, 0, 4, 4);
+        assert!(board.unlocked.contains("103"));
+        assert_eq!(board.manual[0][2].as_deref(), Some("103"));
+        assert_eq!(board.manual[0][4].as_deref(), Some("111"));
+        assert!(!w.get_allies().row_data(2).unwrap().pinned);
+        board.move_slot(&w, 0, 2, 2);
+        assert!(w.get_allies().row_data(2).unwrap().pinned);
         let remove = action.clone();
         w.on_remove(move |enemy, role| remove.set(Some((enemy, role))));
-        click(145., 196.);
+        click(116., 196.);
         let (enemy, role) = action.take().unwrap();
         board.remove(&w, enemy, role as usize);
         assert_eq!(w.get_manual_position(), 0);
@@ -2342,7 +2454,7 @@ mod tests {
         w.set_favorites_first(true);
         board.render(&w);
         assert_eq!(w.get_rows().row_data(0).unwrap().key, "103");
-        board.prefs.pool_only = true;
+
         w.set_pool_only(true);
         board.render(&w);
         assert_eq!(w.get_rows().row_count(), 1);
@@ -2403,7 +2515,8 @@ mod tests {
         assert!(w.get_details().iter().all(|r| r.first.key == "103"));
         board.move_role(&w, 0);
         assert_eq!(board.manual[0][0].as_deref(), Some("103"));
-        assert_eq!(board.manual[0][2].as_deref(), Some("86"));
+        assert!(board.unlocked.contains("86"));
+        assert_eq!(board.manual[0][board.order[0].0[0]].as_deref(), Some("86"));
         assert_eq!(w.get_focus_role(), 0);
         board.move_role(&w, 2);
         board.manual[0][0] = None;

@@ -2,8 +2,6 @@
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 
-mod guide;
-
 /// Champion keys in top, jungle, middle, bottom, support order.
 pub type Team = [Option<String>; 5];
 
@@ -29,10 +27,6 @@ impl Scoring {
     fn prior_games(self) -> f64 {
         const PRIORS: [f64; 5] = [3000.0, 2000.0, 1000.0, 500.0, 250.0];
         PRIORS[self.risk.min(PRIORS.len() - 1)]
-    }
-
-    pub fn prior_games_count(self) -> f64 {
-        self.prior_games()
     }
 }
 

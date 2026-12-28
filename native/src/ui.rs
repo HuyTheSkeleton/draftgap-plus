@@ -1,6 +1,6 @@
 slint::slint! {
     #[edition = "1.19"]
-    import { LineEdit, ListView, Palette, ScrollView, Switch } from "std-widgets.slint";
+    import { ListView, Palette, ScrollView, Switch } from "std-widgets.slint";
     import "../../apps/frontend/public/fonts/Oswald-VariableFont_wght.ttf";
     import "../../apps/frontend/public/fonts/OpenSans-VariableFont_wdth,wght.ttf";
 
@@ -42,22 +42,21 @@ slint::slint! {
     export struct PairMark { name: string, icon: Portrait, effect: string, exact: string, direction: int, value: float }
     export struct ScaleRole { pick: Pick, effect: string, direction: int }
     export struct ScalePoint { valid: bool, fraction: float, label: string, roles: [ScaleRole] }
-    export struct Row { key: string, slot: int, pick: Pick, tier: string, games: string, games_value: float, delta: string, delta_value: float, rate: string, winrate: float, positive: bool, favorite: bool, unavailable: bool, banned: bool, champions: string, champions_wr: float, matchups: string, matchups_wr: float, duos: string, duos_wr: float, duo: PairMark, matchup: PairMark }
-    export struct PoolEntry { key: string, name: string, icon: Portrait, favorite: bool }
+    export struct Row { key: string, slot: int, pick: Pick, tier: string, delta: string, delta_value: float, rate: string, winrate: float, positive: bool, favorite: bool, unavailable: bool, banned: bool, champions: string, champions_wr: float, matchups: string, matchups_wr: float, duos: string, duos_wr: float, duo: PairMark, matchup: PairMark }
 
     export struct DamageMix { physical: float, magic: float, legend: string }
     export struct Metric { rate: string, winrate: float, title: string, value: string, direction: int, definition: string, available: bool, jump-target: int }
-    export struct Reading { title: string, kind: string, adjusted: string, adjusted_wr: float, observed: string, observed_wr: float, has_observed: bool, games: string, risk_label: string, explanation: string }
-    export struct Detail { first: Pick, second: Pick, relation: string, games: string, impact: Metric, reading: Reading }
+    export struct Reading { title: string, kind: string, adjusted: string, adjusted_wr: float, observed: string, observed_wr: float, has_observed: bool, risk_label: string, explanation: string }
+    export struct Detail { first: Pick, second: Pick, relation: string, impact: Metric, reading: Reading }
     export struct Report { metrics: [Metric], base: Reading, insights: [HoverHint], lines: [Detail], build: string, summary_note: string, risk_label: string }
     export struct ContributionRow { role: int, pick: Pick, base: string, base_wr: float, has_matchup: bool, matchup: string, matchup_wr: float, has_duo: bool, duo: string, duo_wr: float, total: string, total_wr: float, delta: string, delta_value: float }
     export struct ContributionFooter { valid: bool, label: string, base: string, base_wr: float, has_matchup: bool, matchup: string, matchup_wr: float, has_duo: bool, duo: string, duo_wr: float, total: string, total_wr: float, delta: string, delta_value: float }
-    export struct ChampionRow { reading: Reading, role: int, pick: Pick, rate: string, winrate: float, games: string }
-    export struct ChampionFooter { valid: bool, label: string, games: string, rate: string, winrate: float }
-    export struct MatchupRow { ally-sample: Reading, enemy-sample: Reading, ally: Pick, opponent: Pick, games: string, has_sample: bool, ally_rate: string, ally_wr: float, opponent_rate: string, opponent_wr: float, winner: int }
-    export struct MatchupFooter { valid: bool, label: string, games: string, ally_rate: string, ally_wr: float, opponent_rate: string, opponent_wr: float, winner: int }
-    export struct DuoRow { reading: Reading, first: Pick, second: Pick, rate: string, winrate: float, games: string, has_sample: bool }
-    export struct DuoFooter { valid: bool, label: string, games: string, rate: string, winrate: float }
+    export struct ChampionRow { reading: Reading, role: int, pick: Pick, rate: string, winrate: float }
+    export struct ChampionFooter { valid: bool, label: string, rate: string, winrate: float }
+    export struct MatchupRow { ally-sample: Reading, enemy-sample: Reading, ally: Pick, opponent: Pick, has_sample: bool, ally_rate: string, ally_wr: float, opponent_rate: string, opponent_wr: float, winner: int }
+    export struct MatchupFooter { valid: bool, label: string, ally_rate: string, ally_wr: float, opponent_rate: string, opponent_wr: float, winner: int }
+    export struct DuoRow { reading: Reading, first: Pick, second: Pick, rate: string, winrate: float, has_sample: bool }
+    export struct DuoFooter { valid: bool, label: string, rate: string, winrate: float }
     component Label inherits Text {
         color: Theme.text; font-size: Theme.normal; vertical-alignment: center;
         overflow: elide;
@@ -458,7 +457,6 @@ slint::slint! {
             HorizontalLayout { height: 28px; padding-left: 8px; padding-right: 8px; spacing: 6px;
                 TableSortHeader { width: 32px; caption: "ROLE"; column: 0; active-column: root.sort-column; descending: root.sort-descending; align-center: true; sort(c) => { root.sort(c); } }
                 TableSortHeader { horizontal-stretch: 1; caption: "CHAMPION"; column: 1; active-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } }
-                TableSortHeader { width: 68px; caption: "GAMES"; column: 2; active-column: root.sort-column; descending: root.sort-descending; align-right: true; sort(c) => { root.sort(c); } }
                 TableSortHeader { width: 72px; caption: "WINRATE"; column: 3; active-column: root.sort-column; descending: root.sort-descending; align-right: true; sort(c) => { root.sort(c); } }
             }
             if root.rows.length == 0 : Rectangle {
@@ -479,7 +477,6 @@ slint::slint! {
                     }
                     Rectangle { width: 146px;
                         HorizontalLayout { spacing: 6px;
-                            Label { width: 68px; text: row.games; horizontal-alignment: right; font-size: 14px; color: Theme.muted; }
                             Label { width: 72px; text: row.rate; horizontal-alignment: right; font-size: 15px; color: Theme.rating(row.winrate); }
                         }
                         rate-hit := TouchArea { mouse-cursor: pointer; clicked => { root.decompose(row.reading); } }
@@ -491,7 +488,6 @@ slint::slint! {
                 Rectangle { y: 0px; height: 1px; background: Theme.border; }
                 HorizontalLayout { padding-left: 8px; padding-right: 8px; spacing: 6px;
                     Label { horizontal-stretch: 1; text: root.footer.label + " (" + root.rows.length + ")"; font-size: 12px; font-weight: 700; color: Theme.secondary; }
-                    Label { width: 68px; text: root.footer.games; horizontal-alignment: right; font-size: 13px; color: Theme.muted; }
                     Label { width: 72px; text: root.footer.rate; horizontal-alignment: right; font-size: 14px; font-weight: 700; color: Theme.rating(root.footer.winrate); }
                 }
             }
@@ -512,7 +508,6 @@ slint::slint! {
             HorizontalLayout { height: 28px; padding-left: 8px; padding-right: 8px; spacing: 5px;
                 TableSortHeader { width: 32px; caption: "ROLE"; column: 0; active-column: root.sort-column; descending: root.sort-descending; align-center: true; sort(c) => { root.sort(c); } }
                 TableSortHeader { horizontal-stretch: 1; caption: "ALLY"; column: 1; active-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } }
-                TableSortHeader { width: 58px; caption: "GAMES"; column: 2; active-column: root.sort-column; descending: root.sort-descending; align-right: true; sort(c) => { root.sort(c); } }
                 TableSortHeader { width: 64px; caption: "WINRATE"; column: 3; active-column: root.sort-column; descending: root.sort-descending; align-right: true; sort(c) => { root.sort(c); } }
                 TableSortHeader { width: 34px; caption: "EDGE"; column: 4; active-column: root.sort-column; descending: root.sort-descending; align-center: true; sort(c) => { root.sort(c); } }
                 TableSortHeader { width: 32px; caption: "ROLE"; column: 5; active-column: root.sort-column; descending: root.sort-descending; align-center: true; sort(c) => { root.sort(c); } }
@@ -537,7 +532,6 @@ slint::slint! {
                     }
                     Rectangle { width: 127px;
                         HorizontalLayout { spacing: 5px;
-                            Label { width: 58px; text: row.games; horizontal-alignment: right; font-size: 13px; color: Theme.muted; }
                             Label { width: 64px; text: row.has_sample ? row.ally_rate : "—"; horizontal-alignment: right; font-size: 15px; color: row.has_sample ? Theme.rating(row.ally_wr) : Theme.muted; }
                         }
                         ally-rate-hit := TouchArea { mouse-cursor: pointer; clicked => { root.decompose(row.ally-sample); } }
@@ -562,7 +556,6 @@ slint::slint! {
                 Rectangle { y: 0px; height: 1px; background: Theme.border; }
                 HorizontalLayout { padding-left: 8px; padding-right: 8px; spacing: 5px;
                     Label { horizontal-stretch: 1; text: root.footer.label + " (" + root.rows.length + ")"; font-size: 12px; font-weight: 700; color: Theme.secondary; }
-                    Label { width: 58px; text: root.footer.games; horizontal-alignment: right; font-size: 13px; color: Theme.muted; }
                     Label { width: 64px; text: root.footer.ally_rate; horizontal-alignment: right; font-size: 14px; font-weight: 700; color: Theme.rating(root.footer.ally_wr); }
                     Label { width: 34px; text: root.footer.winner > 0 ? "◀" : root.footer.winner < 0 ? "▶" : "—"; horizontal-alignment: center; color: root.footer.winner > 0 ? Theme.ally : root.footer.winner < 0 ? Theme.opponent : Theme.muted; }
                     Rectangle { horizontal-stretch: 1; preferred-width: 0px; min-width: 0px; }
@@ -590,7 +583,6 @@ slint::slint! {
                 TableSortHeader { horizontal-stretch: 1; caption: "CHAMPION"; column: 1; active-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } }
                 TableSortHeader { width: 30px; caption: "ROLE"; column: 2; active-column: root.sort-column; descending: root.sort-descending; align-center: true; sort(c) => { root.sort(c); } }
                 TableSortHeader { horizontal-stretch: 1; caption: "PARTNER"; column: 3; active-column: root.sort-column; descending: root.sort-descending; sort(c) => { root.sort(c); } }
-                TableSortHeader { width: 58px; caption: "GAMES"; column: 4; active-column: root.sort-column; descending: root.sort-descending; align-right: true; sort(c) => { root.sort(c); } }
                 TableSortHeader { width: 64px; caption: "WINRATE"; column: 5; active-column: root.sort-column; descending: root.sort-descending; align-right: true; sort(c) => { root.sort(c); } }
             }
             if root.rows.length == 0 : Rectangle {
@@ -619,7 +611,6 @@ slint::slint! {
                     }
                     Rectangle { width: 127px;
                         HorizontalLayout { spacing: 5px;
-                            Label { width: 58px; text: row.games; horizontal-alignment: right; font-size: 13px; color: Theme.muted; }
                             Label { width: 64px; text: row.has_sample ? row.rate : "—"; horizontal-alignment: right; font-size: 15px; color: row.has_sample ? Theme.rating(row.winrate) : Theme.muted; }
                         }
                         rate-hit := TouchArea { mouse-cursor: pointer; clicked => { root.decompose(row.reading); } }
@@ -631,7 +622,6 @@ slint::slint! {
                 Rectangle { y: 0px; height: 1px; background: Theme.border; }
                 HorizontalLayout { padding-left: 8px; padding-right: 8px; spacing: 5px;
                     Label { horizontal-stretch: 1; text: root.footer.label + " (" + root.rows.length + ")"; font-size: 12px; font-weight: 700; color: Theme.secondary; }
-                    Label { width: 58px; text: root.footer.games; horizontal-alignment: right; font-size: 13px; color: Theme.muted; }
                     Label { width: 64px; text: root.footer.rate; horizontal-alignment: right; font-size: 14px; font-weight: 700; color: Theme.rating(root.footer.winrate); }
                 }
             }
@@ -816,7 +806,6 @@ slint::slint! {
         in property <Row> entry;
         in property <bool> reveal;
         in property <bool> star-hover;
-        in property <bool> show-games;
         out property <bool> show-base: root.show-advanced && self.width >= 685px;
         in property <bool> show-advanced: false;
         in property <int> sort-column: -1;
@@ -837,8 +826,7 @@ slint::slint! {
         }
         Rectangle { horizontal-stretch: 1;
             if root.header : Rectangle {
-                SortHeader { x: 0px; caption: "CHAMPION"; column: 2; active-column: root.sort-column; descending: root.sort-descending; cell-width: parent.width - 42px; sort(column) => { root.sort(column); } }
-                SortHeader { x: parent.width - self.width; caption: "TIER"; column: 0; active-column: root.sort-column; descending: root.sort-descending; align-center: true; cell-width: 42px; sort(column) => { root.sort(column); } }
+                SortHeader { x: 0px; caption: "CHAMPION"; column: 2; active-column: root.sort-column; descending: root.sort-descending; cell-width: parent.width; sort(column) => { root.sort(column); } }
             }
             if !root.header : Avatar { x: 0px; width: 36px; height: 36px; icon: root.entry.pick.icon; }
             if !root.header : Rectangle {
@@ -862,13 +850,10 @@ slint::slint! {
         if !root.show-advanced && !root.header : PairCell { mark: root.entry.matchup; }
         if !root.show-advanced && root.header : SortHeader { caption: "WITH"; column: 5; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 76px; sort(column) => { root.sort(column); } }
         if !root.show-advanced && !root.header : PairCell { mark: root.entry.duo; }
-        if root.show-games && root.header : SortHeader { caption: "GAMES"; column: 6; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 78px; sort(column) => { root.sort(column); } }
-        if root.show-games && !root.header : Label { width: 78px; text: root.entry.games; horizontal-alignment: right; color: Theme.muted; font-size: Theme.normal; }
         if root.header : SortHeader { caption: "DELTA"; column: 7; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 70px; sort(column) => { root.sort(column); } }
         if !root.header : Label { width: 70px; text: root.entry.delta; horizontal-alignment: right; color: root.entry.positive ? Theme.gain : Theme.loss; font-size: 17px; }
         if root.header : SortHeader { caption: "WINRATE"; column: 8; active-column: root.sort-column; descending: root.sort-descending; align-right: true; cell-width: 80px; sort(column) => { root.sort(column); } }
         if !root.header : Label { width: 80px; text: root.entry.rate; horizontal-alignment: right; color: Theme.rating(root.entry.winrate); font-size: root.number-size; }
-        Rectangle { width: 34px; }
     }
     component ChampionCard inherits Rectangle {
         in property <Pick> pick;
@@ -885,6 +870,7 @@ slint::slint! {
         property <bool> filled: pick.key != "";
         property <bool> locked: root.pick.pinned && !root.live && root.pick.roles.length == 1;
         out property <bool> show-actions: root.filled && (area.has-hover || build.hovered || remove-button.hovered || more.hovered);
+        out property <bool> shortcut-active: root.show-actions && !root.pick.hovering;
         min-height: 78px; vertical-stretch: 1; clip: true;
         background: selected ? accent.with-alpha(0.15) : area.has-hover || root.show-actions ? Theme.surface : Theme.primary;
         animate background { duration: Theme.feedback; easing: ease-in-out; }
@@ -997,13 +983,15 @@ slint::slint! {
                 }
                 if root.mix.legend != "" : Label { text: root.mix.legend; font-size: 11px; height: 18px; color: #cccdd5; horizontal-alignment: center; }
             }
-            for role[i] in root.order : ChampionCard {
-                pick: root.picks[role]; slot: i; live: root.live; selected: root.selected == i; accent: root.accent;
+            // Keep pointer state on the display position when live role assignments change.
+            for i in 5 : ChampionCard {
+                property <int> scoring-role: root.order[i];
+                pick: root.picks[self.scoring-role]; slot: i; live: root.live; selected: root.selected == i; accent: root.accent;
                 choose => { root.choose(i); } inspect => { root.inspect(self.pick); }
-                remove => { root.remove(role); } stats => { root.stats(role); }
-                lock_role(target) => { root.lock_role(role, target); }
-                options => { root.options(role, i); }
-                changed show-actions => { root.hover(role, self.show-actions && !self.pick.hovering); }
+                remove => { root.remove(self.scoring-role); } stats => { root.stats(self.scoring-role); }
+                lock_role(target) => { root.lock_role(self.scoring-role, target); }
+                options => { root.options(self.scoring-role, i); }
+                changed shortcut-active => { root.hover(i, self.shortcut-active); }
             }
         }
         if !root.live : OptionsAction {
@@ -1017,10 +1005,6 @@ slint::slint! {
         background: self.active ? Theme.border : self.hovered && available ? Theme.surface : Theme.primary;
         opacity: available ? 1 : 0.35;
         size: 18px;
-    }
-    component ChampionSearch inherits LineEdit {
-        in property <int> focus-request;
-        changed focus-request => { self.focus(); self.select-all(); }
     }
     export component DraftWindow inherits Window {
         init => { Palette.color-scheme = ColorScheme.dark; keys.focus(); }
@@ -1042,10 +1026,10 @@ slint::slint! {
         in property <string> updated;
         in property <bool> connected;
         changed analysis => { keys.focus(); }
-        property <int> pool-search-request;
         property <bool> restore-search;
         out property <bool> draft-search-focused;
         public function focus-search() { root.search-request += 1; }
+        public function focus-draft() { keys.focus(); }
         property <int> menu-index;
         function open-settings() {
             root.restore-search = root.draft-search-focused;
@@ -1096,7 +1080,7 @@ slint::slint! {
                 let row = root.rows[index];
                 root.hints = root.load-hints(root.opponent, row);
                 root.hint-index = index;
-                root.hover-note = row.pick.name + (row.unavailable ? " · Not pickable" : "") + (row.banned ? " · Banned" : "") + " · " + row.games + " games · Δ " + row.delta
+                root.hover-note = row.pick.name + (row.unavailable ? " · Not pickable" : "") + (row.banned ? " · Banned" : "") + " · Δ " + row.delta
                     + (include-base ? " · Base " + row.champions : "")
                     + (row.duo.name == "" ? "" : " · With " + row.duo.name + " " + row.duo.exact)
                     + (row.matchup.name == "" ? "" : " · Vs " + row.matchup.name + " " + row.matchup.exact);
@@ -1140,7 +1124,7 @@ slint::slint! {
         public function inspect(enemy: bool, pick: Pick, trial: bool) {
             root.begin-modal();
             root.trial-enemy = trial ? enemy : root.opponent;
-            root.trial-pick = trial ? pick : root.preview-key != "" ? root.focused-pick : { key: "" };
+            root.trial-pick = trial ? pick : { key: "" };
             root.follow(enemy, pick);
         }
         public function close-reports() {
@@ -1161,7 +1145,6 @@ slint::slint! {
         in property <DamageMix> ally-mix;
         in property <DamageMix> enemy-mix;
         in property <[Metric]> metrics;
-        in property <[Insight]> insights;
         in property <[Metric]> ally-summary;
         in property <[Metric]> enemy-summary;
         in property <[ContributionRow]> ally-contributions;
@@ -1213,11 +1196,7 @@ slint::slint! {
         in-out property <int> risk: 2;
         in-out property <int> min-games: 7500;
         in-out property <int> site-index;
-        in-out property <int> pool-role: 2;
-        in-out property <string> pool-search;
-        in property <[PoolEntry]> roster;
         in property <string> save-error;
-        in property <int> pool-count;
         in property <int> import-count;
         in-out property <bool> offer-import;
         in-out property <int> imported-count;
@@ -1226,23 +1205,9 @@ slint::slint! {
         callback import-favorites();
         callback open-link(string);
         callback favorite(string,int);
-        in property <string> preview-title;
         in-out property <bool> analysis;
-        in-out property <string> focus-key;
-        in property <int> focus-role: -1;
-        in property <Pick> focused-pick;
-        in property <bool> role-edits;
-        callback move-role(int);
         callback lock_role(bool, int, int);
         callback hint-role(bool, int, int);
-        function inspect-pick(enemy: bool, key: string) {
-            if !root.ready { return; }
-            root.settings-open = false; root.analysis = true; root.opponent = enemy;
-            root.preview-key = ""; root.focus-key = key;
-            root.category = 5; root.refresh();
-        }
-        in-out property <string> preview-key;
-        in-out property <int> preview-slot: -1;
         in-out property <int> category: -1;
         in-out property <bool> head-to-head: true;
         property <color> team-color: root.opponent ? Theme.opponent : Theme.ally;
@@ -1261,8 +1226,7 @@ slint::slint! {
             root.refresh();
         }
         function show-preview(row: Row) {
-            root.focus-key = ""; root.preview-key = row.key; root.preview-slot = row.slot;
-            root.analysis = true; root.category = 5; root.refresh();
+            root.inspect(root.opponent, row.pick, true);
         }
         in property <bool> team-full;
         in property <bool> draft-full;
@@ -1302,10 +1266,10 @@ slint::slint! {
         callback reset-team(bool);
         in-out property <bool> card-menu;
         property <bool> hovered-enemy;
-        property <int> hovered-role: -1;
-        function hover-card(enemy: bool, role: int, entered: bool) {
-            if entered { root.hovered-enemy = enemy; root.hovered-role = role; }
-            else if root.hovered-enemy == enemy && root.hovered-role == role { root.hovered-role = -1; }
+        property <int> hovered-position: -1;
+        function hover-card(enemy: bool, position: int, entered: bool) {
+            if entered { root.hovered-enemy = enemy; root.hovered-position = position; }
+            else if root.hovered-enemy == enemy && root.hovered-position == position { root.hovered-position = -1; }
         }
         property <bool> menu-enemy;
         property <int> menu-role;
@@ -1319,7 +1283,7 @@ slint::slint! {
         }
         callback stats(bool,int);
         function select-side(enemy: bool, slot: int) {
-            root.focus-key = ""; root.preview-key = ""; root.analysis = false; root.settings-open = false;
+            root.analysis = false; root.settings-open = false;
             root.opponent = enemy;
             root.filter = -1;
             if root.live {
@@ -1353,7 +1317,6 @@ slint::slint! {
         }
         function switch-view(analysis: bool) {
             root.settings-open = false; root.analysis = analysis;
-            root.focus-key = ""; root.preview-key = "";
             if analysis { root.category = -1; }
             else { root.opponent = root.selected-enemy; }
             keys.focus(); root.refresh();
@@ -1364,9 +1327,10 @@ slint::slint! {
                 return accept;
             }
             if event.modifiers.alt || event.modifiers.meta { return reject; }
-            let role = root.card-menu ? root.menu-role : root.hovered-role;
             let enemy = root.card-menu ? root.menu-enemy : root.hovered-enemy;
-            if role >= 0 && (!root.card-menu || root.menu-filled) && !event.modifiers.control && !event.repeat && (root.card-menu ||
+            let position = root.hovered-position;
+            let role = root.card-menu ? root.menu-role : position < 0 ? -1 : enemy ? root.enemy-order[position] : root.ally-order[position];
+            if role >= 0 && (!root.card-menu || root.menu-filled) && !event.modifiers.control && !event.modifiers.shift && !event.repeat && (root.card-menu ||
                 (!root.draft-search-focused && !root.settings-open && !root.filters-open && !root.options-open && !root.shortcuts-open && !root.faq-open)) {
                 if event.text == "b" { root.card-menu = false; root.stats(enemy, role); return accept; }
                 if event.text == "f" { root.inspect(enemy, enemy ? root.enemies[role] : root.allies[role], false); root.card-menu = false; return accept; }
@@ -1411,8 +1375,7 @@ slint::slint! {
             if event.text == Key.Escape {
                 if event.repeat { return accept; }
                 keys.focus();
-                if root.settings-open && root.pool-search != "" { root.pool-search = ""; }
-                else if root.settings-open { root.close-settings(); return accept; }
+                if root.settings-open { root.close-settings(); return accept; }
                 else if root.analysis { root.switch-view(false); return accept; }
                 else if root.query != "" { root.query = ""; }
                 else if root.selected-row >= 0 { root.selected-row = -1; }
@@ -1428,9 +1391,8 @@ slint::slint! {
             }
             if !event.modifiers.control || event.repeat { return reject; }
             if event.text == "," && !root.settings-open { root.open-settings(); return accept; }
-            if !event.modifiers.shift && (event.text == "f" || event.text == "k") && (!root.analysis || root.settings-open) {
-                if root.settings-open { root.pool-search-request += 1; }
-                else { root.search-request += 1; }
+            if !event.modifiers.shift && (event.text == "f" || event.text == "k") && !root.analysis && !root.settings-open {
+                root.focus-search();
                 return accept;
             }
             if root.analysis || root.settings-open || !root.ready { return reject; }
@@ -1512,7 +1474,7 @@ slint::slint! {
                     choose(i) => { root.select-side(false,i); } remove(i) => { root.remove(false,i); } stats(i) => {root.stats(false,i);}
                     lock_role(slot, target) => { root.lock_role(false, slot, target); }
                     options(role, position) => { root.open-card-menu(false, role, position); }
-                    hover(role, entered) => { root.hover-card(false, role, entered); }
+                    hover(position, entered) => { root.hover-card(false, position, entered); }
                 }
                 VerticalLayout {
                     horizontal-stretch: 4; padding-left: 15px; padding-right: 15px; spacing: 10px;
@@ -1540,44 +1502,26 @@ slint::slint! {
                         spacing: 6px; vertical-stretch: 1;
                         if root.category >= 0 : HorizontalLayout {
                             height: 34px; spacing: 7px;
-                            if root.focus-key != "" || root.preview-key != "" : Avatar { width: 34px; height: 34px; icon: root.focused-pick.icon; }
-                            Label { text: root.focus-key != "" ? root.focused-pick.name.to-uppercase() + " · " + root.focused-pick.role : root.preview-title == "" ? "CURRENT DRAFT" : root.preview-title.to-uppercase(); font-weight: 600; font-size: Theme.heading; }
-                            if root.focus-key != "" : Chip { width: 100px; caption: "Team view"; press => {root.focus-key = ""; root.refresh();} }
-                            if root.preview-title != "" : Chip { caption: "Clear preview"; width: 112px; press => {root.preview-key = ""; root.refresh();} }
+                            Label { text: "CURRENT DRAFT"; font-weight: 600; font-size: Theme.heading; }
                             for side[i] in ["ALLY", "OPPONENT"] : AnalysisTab {
                                 width: 90px; caption: side; active: root.opponent == (i == 1); accent: i == 0 ? Theme.ally : Theme.opponent;
-                                press => { if self.active { return; } root.opponent = i == 1; root.focus-key = ""; root.preview-key = ""; root.refresh(); }
+                                press => { if self.active { return; } root.opponent = i == 1; root.refresh(); }
                             }
-                        }
-                        if root.category >= 0 && root.focus-key != "" : HorizontalLayout {
-                            height: 32px; spacing: 5px;
-                            Label { width: 75px; text: "Set role"; color: Theme.muted; }
-                            for role[i] in ["Top", "Jungle", "Mid", "ADC", "Support"] : Chip {
-                                caption: role; active: root.focus-role == i; press => {root.move-role(i);}
-                            }
-                            if root.live && root.role-edits : Chip { caption: "Reset roles"; width: 105px; press => {root.move-role(-1);} }
-                        }
-                        if root.category >= 0 && root.focus-key != "" : Label { height: 19px; font-size: 12px; color: Theme.muted;
-                            text: root.live ? "Local only · Choosing a filled role swaps picks. Reset roles restores this team’s assignments." : "Choose a role to move this pick. Choosing a filled role swaps the two champions.";
                         }
                         // Give expanded role details the metric strip's space on short screens.
-                        if root.category == 5 || (root.category == 4 && (!root.scale-champions || root.height >= 750px)) : HorizontalLayout {
+                        if root.category == 4 && (!root.scale-champions || root.height >= 750px) : HorizontalLayout {
                             height: 80px; spacing: 5px;
                             for metric[i] in root.metrics : Rectangle {
                                 preferred-width: 0px; horizontal-stretch: 1;
                                 background: i == 3 ? root.team-color.with-alpha(0.12) : Theme.primary;
                                 VerticalLayout { alignment: center; spacing: 2px;
-                                    Label { text: (i == 1 || i == 2 ? (root.category == 5 || root.focus-key != "" ? "PICK " : "TEAM ") : "") + metric.title.to-uppercase(); horizontal-alignment: center; color: Theme.muted; font-size: Theme.normal; }
+                                    Label { text: (i == 1 || i == 2 ? "TEAM " : "") + metric.title.to-uppercase(); horizontal-alignment: center; color: Theme.muted; font-size: Theme.normal; }
                                     Label { text: metric.rate == "" ? metric.value : metric.rate; horizontal-alignment: center; font-size: 28px; font-weight: 600;
                                         color: metric.rate == "" ? Theme.muted : Theme.rating(metric.winrate); }
                                 }
                             }
                         }
                         HorizontalLayout { height: 36px;
-                            if root.focus-key != "" || root.preview-key != "" : AnalysisTab {
-                                caption: "PICK GUIDE"; active: root.category == 5; accent: root.team-color;
-                                press => {root.show-category(5);}
-                            }
                             AnalysisTab { caption: "SCALING"; active: root.category == 4; accent: root.team-color; press => { root.show-category(4); } }
                             AnalysisTab {
                                 caption: "OVERVIEW";
@@ -1781,21 +1725,10 @@ slint::slint! {
                                     height: max(root.scale-champions ? 424px : 320px, scale-scroll.visible-height);
                                     bucket <=> root.scale-bucket; champions <=> root.scale-champions;
                                     takeaway: root.scale-takeaway;
-                                    draft-context: root.preview-title == "" ? "Actual draft" : (root.opponent ? "Opponent · " : "Ally · ") + root.preview-title;
+                                    draft-context: "Actual draft";
                                     ally-curve: root.ally-curve; enemy-curve: root.enemy-curve; scale-span: root.scale-span;
                                 }
                             }
-                        }
-                        if root.category == 5 : Rectangle {
-                            vertical-stretch: 1;
-                            if root.insights.length == 0 : Label { horizontal-alignment: center; color: Theme.muted; text: "No notable trends yet. Add more picks to compare teams."; }
-                            ListView {
-                                visible: root.insights.length > 0;
-                                for item in root.insights : InsightCard { item: item; }
-                            }
-                        }
-                        if root.category == 5 : Label { height: 42px; wrap: word-wrap; color: Theme.muted; font-size: 13px;
-                            text: "Pair effects use 30-day data and aren’t additive. Possible picks show pair fit, not full draft scores. pp = percentage points.";
                         }
                     }
                     if !root.analysis : VerticalLayout {
@@ -1858,7 +1791,7 @@ slint::slint! {
                             if !root.analyze-hovers : Path { width: 24px; height: 24px; viewbox-width: 24; viewbox-height: 24;
                                 stroke: parent.ink; stroke-width: 2px; commands: "M2 2 L22 22";
                             }
-                            press => {root.analyze-hovers = !root.analyze-hovers; root.preview-key = ""; root.save-settings();}
+                            press => {root.analyze-hovers = !root.analyze-hovers; root.save-settings();}
                             if self.hovered : HoverTip { y: -30px; x: parent.width - self.width; caption: "Analyze hovered champions: " + (root.analyze-hovers ? "On" : "Off"); }
                         }
                     }
@@ -1869,7 +1802,6 @@ slint::slint! {
                             show-advanced: root.show-advanced-winrates;
                             sort-column: root.sort-column; sort-descending: root.sort-descending;
                             sort(column) => { root.sort-by(column); }
-                            show-games: root.width >= 1400px;
                         }
                         if !root.opponent : FlatAction {
                             x: 0px; width: 34px; accessible-label: "Favorites only";
@@ -1887,7 +1819,7 @@ slint::slint! {
                                                             text: !root.ready ? root.notice
                                                                 : root.draft-full ? "Draft complete. Open Draft Analysis to review both teams."
                                                                 : root.team-full ? "This team is full. Switch teams to see available picks."
-                                                                : root.pool-only && !root.opponent ? "No eligible favorites. Turn off Favorites only or edit your favorites in Settings."
+                                                                : root.pool-only && !root.opponent ? "No eligible favorites. Turn off Favorites only to star other champions."
                                                                 : "No eligible picks. Try another role or team.";
                                                             wrap: word-wrap; horizontal-alignment: center;
                                                         }
@@ -1899,7 +1831,7 @@ slint::slint! {
                             visible: root.rows.length > 0;
                             for row[i] in root.rows : Rectangle {
                                 property <bool> selected: root.selected-row == i;
-                                property <bool> hovered: hit.has-hover || star.has-hover || preview.hovered;
+                                property <bool> hovered: hit.has-hover || star.has-hover;
                                 property <color> accent: root.opponent ? Theme.opponent : Theme.ally;
                                 opacity: row.unavailable || row.banned ? 0.55 : 1;
                                 height: 61px; background: selected ? accent.with-alpha(0.2) : hovered ? Theme.surface : Theme.primary;
@@ -1910,10 +1842,9 @@ slint::slint! {
                                     reveal: parent.selected || parent.hovered; star-hover: star.has-hover;
                                     show-advanced: root.show-advanced-winrates;
                                     sort-column: root.sort-column; sort-descending: root.sort-descending;
-                                    show-games: headings.show-games;
                                 }
                                 star := TouchArea { x: 0px; width: 37px; mouse-cursor: pointer; clicked => {root.favorite(row.key,row.slot);} }
-                                hit := TouchArea { x: star.width; width: preview.x - self.x; mouse-cursor: pointer;
+                                hit := TouchArea { x: star.width; width: headings.width - self.x; mouse-cursor: pointer;
                                     function update-pointer() {
                                         if self.has-hover {
                                             root.point-at(i, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y,
@@ -1928,20 +1859,13 @@ slint::slint! {
                                             root.hint-index = -1; root.hover-note = "";
                                         }
                                     }
+                                    pointer-event(event) => {
+                                        if event.button == PointerEventButton.right && event.kind == PointerEventKind.down && !root.live {
+                                            root.show-preview(row);
+                                        }
+                                    }
                                     clicked => {
                                         if root.live {root.show-preview(row);} else {root.assign(row.key,row.slot);}
-                                    }
-                                }
-                                preview := FlatAction { width: 34px; x: headings.width - self.width; accessible-label: "Analyze " + row.pick.name;
-                                    active: parent.selected || parent.hovered; background: self.hovered ? Theme.border : transparent;
-                                    Path { width: 21px; height: 21px; viewbox-width: 24; viewbox-height: 24;
-                                        stroke: preview.ink; stroke-width: 1.8px;
-                                        commands: "M2 3 H22 M4 3 V17 H20 V3 M8 13 V10 M12 13 V6 M16 13 V8 M12 17 V20 M8 22 L12 20 L16 22";
-                                    }
-                                    press => {root.inspect(root.opponent, row.pick, true);}
-                                    changed hovered => {
-                                        if self.hovered { root.hint-index = -1; root.hover-note = "Analysis · Ctrl+Enter for pick guide"; }
-                                        else if root.hint-index < 0 { root.hover-note = ""; }
                                     }
                                 }
                             }
@@ -1969,7 +1893,7 @@ slint::slint! {
                     choose(i) => { root.select-side(true,i); } remove(i) => { root.remove(true,i); } stats(i) => {root.stats(true,i);}
                     lock_role(slot, target) => { root.lock_role(true, slot, target); }
                     options(role, position) => { root.open-card-menu(true, role, position); }
-                    hover(role, entered) => { root.hover-card(true, role, entered); }
+                    hover(position, entered) => { root.hover-card(true, position, entered); }
                 }
             }
         }
@@ -2009,13 +1933,6 @@ slint::slint! {
                         Identity { horizontal-stretch: 1; pick: root.report-pick; }
                         Label { text: root.report-enemy ? "OPPONENT" : "ALLY"; font-weight: 700; color: root.report-enemy ? Theme.opponent : Theme.ally; }
                         if root.report.build != "" : Chip { width: 110px; caption: root.provider; press => {root.open-link(root.report.build);} }
-                        Chip { width: 100px; caption: "Pick guide"; press => {
-                            root.close-reports();
-                            if root.report-pick.key == root.trial-pick.key {
-                                root.preview-key = root.report-pick.key; root.preview-slot = root.report-pick.slot;
-                                root.focus-key = ""; root.opponent = root.report-enemy; root.category = 5; root.analysis = true; root.refresh();
-                            } else { root.inspect-pick(root.report-enemy, root.report-pick.key); }
-                        } }
                         Chip { width: 90px; caption: "Close · Esc"; press => { root.close-reports(); } }
                     }
                     if root.trial-pick.key != "" : Label { height: 18px; text: "PREVIEW  ·  " + root.trial-pick.name + " · " + root.trial-pick.role; font-size: 13px; color: Theme.secondary; }
@@ -2060,7 +1977,6 @@ slint::slint! {
                                     }
                                 }
                             }
-                            Label { height: 18px; text: "Select a champion to follow its report, or a games/winrate cell for the observed sample. Pair rates remove individual champion strength."; font-family: Theme.body; font-size: 11px; color: Theme.muted; }
                             for group[g] in ["MATCHUPS", "DUOS"] : VerticalLayout {
                                 height: self.preferred-height; spacing: 3px;
                                 Label { height: 28px; text: group; font-weight: 700; color: Theme.secondary; }
@@ -2073,11 +1989,10 @@ slint::slint! {
                                             Identity { pick: line.second; }
                                             link := TouchArea { mouse-cursor: pointer; clicked => { root.follow(g == 0 ? !root.report-enemy : root.report-enemy, line.second); } }
                                         }
-                                        Rectangle { width: 290px;
+                                        Rectangle { width: 178px;
                                             HorizontalLayout { spacing: 8px;
-                                                Label { width: 104px; text: line.games + " games"; color: Theme.muted; horizontal-alignment: right; font-size: 14px; }
-                                                Label { width: 88px; text: line.games == "0" ? "—" : line.impact.rate; color: line.games == "0" ? Theme.muted : Theme.rating(line.impact.winrate); horizontal-alignment: right; }
-                                                Label { width: 82px; text: line.games == "0" ? "—" : line.impact.value; color: line.games == "0" ? Theme.muted : line.impact.direction > 0 ? Theme.gain : line.impact.direction < 0 ? Theme.loss : Theme.text; horizontal-alignment: right; }
+                                                Label { width: 88px; text: !line.reading.has_observed ? "—" : line.impact.rate; color: !line.reading.has_observed ? Theme.muted : Theme.rating(line.impact.winrate); horizontal-alignment: right; }
+                                                Label { width: 82px; text: !line.reading.has_observed ? "—" : line.impact.value; color: !line.reading.has_observed ? Theme.muted : line.impact.direction > 0 ? Theme.gain : line.impact.direction < 0 ? Theme.loss : Theme.text; horizontal-alignment: right; }
                                             }
                                             rate := TouchArea { mouse-cursor: pointer; clicked => { root.decompose(line.reading); } }
                                         }
@@ -2121,14 +2036,6 @@ slint::slint! {
                                 Label { text: "OBSERVED SAMPLE"; horizontal-alignment: center; font-size: 12px; color: Theme.muted; }
                                 Label { text: root.reading.observed; font-size: 24px; font-weight: 700; horizontal-alignment: center; color: root.reading.has_observed ? Theme.rating(root.reading.observed_wr) : Theme.muted; }
                                 Label { text: "Without risk prior"; horizontal-alignment: center; font-family: Theme.body; font-size: 10px; color: Theme.muted; }
-                            }
-                        }
-                        Rectangle {
-                            horizontal-stretch: 1; background: Theme.primary; border-radius: 5px;
-                            VerticalLayout { alignment: center; spacing: 2px; padding: 6px;
-                                Label { text: "OBSERVED GAMES"; horizontal-alignment: center; font-size: 12px; color: Theme.muted; }
-                                Label { text: root.reading.games; font-size: 24px; font-weight: 700; horizontal-alignment: center; color: Theme.text; }
-                                Label { text: "Dataset sample size"; horizontal-alignment: center; font-family: Theme.body; font-size: 10px; color: Theme.muted; }
                             }
                         }
                     }
@@ -2276,7 +2183,7 @@ slint::slint! {
                             }
                             HorizontalLayout { height: 32px;
                                 Label { text: "Analyze hovers"; horizontal-stretch: 1; }
-                                Switch { checked <=> root.analyze-hovers; toggled => { root.preview-key = ""; root.save-settings(); } }
+                                Switch { checked <=> root.analyze-hovers; toggled => { root.save-settings(); } }
                             }
                             if root.windows-desktop : VerticalLayout {
                                 spacing: 8px;
@@ -2291,55 +2198,6 @@ slint::slint! {
                                 }
                                 if root.startup-error != "" : Label { text: root.startup-error; color: #ff907d; height: 20px; }
                             }
-                            Label { text: "FAVORITE CHAMPIONS"; font-size: 22px; font-weight: 600; }
-                            HorizontalLayout { height: 32px;
-                                Label { text: root.pool-count + " saved for this role"; color: Theme.gold; horizontal-stretch: 1; }
-                                Label { text: "Favorites only (temporary)"; }
-                                Switch { checked <=> root.pool-only; toggled => { root.refresh(); } }
-                            }
-                            HorizontalLayout { height: 32px; spacing: 5px;
-                                for role[i] in ["Top", "Jungle", "Mid", "ADC", "Support"] : SettingButton {
-                                    caption: role; active: root.pool-role == i; press => {root.pool-role = i; root.refresh();}
-                                }
-                            }
-                            pool-input := ChampionSearch {
-                                focus-request: root.pool-search-request; height: 32px;
-                                placeholder-text: "Search all champions…  Ctrl+F"; text <=> root.pool-search;
-                                changed text => { pool-list.selection = 0; }
-                                edited => { root.refresh(); }
-                                key-pressed(event) => {
-                                    if event.modifiers.control || event.modifiers.alt || event.modifiers.meta || root.roster.length == 0 { return reject; }
-                                    if event.text == Key.UpArrow || event.text == Key.DownArrow {
-                                        pool-list.selection = clamp(pool-list.selection + (event.text == Key.UpArrow ? -1 : 1), 0, root.roster.length - 1);
-                                        pool-list.ensure-row-visible(pool-list.selection, ScrollBehavior.instant);
-                                        return accept;
-                                    }
-                                    if event.text == Key.Return {
-                                        if !event.repeat && pool-list.selection < root.roster.length { root.favorite(root.roster[pool-list.selection].key, root.pool-role); }
-                                        return accept;
-                                    }
-                                    return reject;
-                                }
-                            }
-                            Rectangle { height: 200px;
-                                if root.roster.length == 0 : Label { text: root.ready ? "No champions match your search." : "Favorites need draft data."; horizontal-alignment: center; color: Theme.muted; }
-                                pool-list := ListView {
-                                    property <int> selection;
-                                    for entry[i] in root.roster : Rectangle {
-                                        height: 42px; background: pool-input.has-focus && pool-list.selection == i ? Theme.ally.with-alpha(0.2) : toggle.has-hover ? Theme.surface : mod(i,2) == 0 ? Theme.primary : Theme.background;
-                                        animate background { duration: Theme.feedback; easing: ease-out; }
-                                        HorizontalLayout { padding-left: 12px; padding-right: 15px; spacing: 10px;
-                                            VerticalLayout { alignment: center; Avatar { width: 30px; height: 30px; icon: entry.icon; } }
-                                            Label { text: entry.name.to-uppercase(); }
-                                            Label { text: entry.favorite ? "★  Favorite" : "+  Add"; horizontal-alignment: right; color: entry.favorite ? Theme.gold : Theme.muted; }
-                                        }
-                                        accessible-role: button; accessible-label: entry.name + (entry.favorite ? " · Remove from favorites" : " · Add to favorites");
-                                        accessible-action-default => {root.favorite(entry.key,root.pool-role);}
-                                        toggle := TouchArea { mouse-cursor: pointer; clicked => {root.favorite(entry.key,root.pool-role);} }
-                                    }
-                                }
-                            }
-                            Label { height: 20px; text: pool-input.has-focus ? "↑ ↓  Select champion    ·    Enter  Add or remove from favorites" : "Favorite filters apply to ally suggestions only. Bans, filled roles and minimum games still apply."; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
                         }
                     }
                 }
@@ -2383,7 +2241,7 @@ slint::slint! {
             background: #00000099;
             TouchArea { clicked => { root.shortcuts-open = false; } }
             Rectangle {
-                width: 480px; height: 380px; background: Theme.primary; border-radius: 10px;
+                width: 480px; height: 430px; background: Theme.primary; border-radius: 10px;
                 border-width: 1px; border-color: Theme.border;
                 TouchArea {}
                 VerticalLayout {
@@ -2394,12 +2252,14 @@ slint::slint! {
                     }
                     for item in [
                         {key: "Ctrl+, / F10", action: "Settings / Options menu"},
-                        {key: "Ctrl+F / Ctrl+K", action: "Search champions or pool"},
+                        {key: "Ctrl+F / Ctrl+K", action: "Search champions"},
                         {key: "Ctrl+1–5 / Ctrl+0", action: "Top through Support / All roles"},
                         {key: "← →  /  H L", action: "Ally / Opponent outside search"},
                         {key: "↑ ↓  /  K J", action: "Highlight a recommendation"},
                         {key: "Enter", action: "Highlight first, then pick or preview live"},
-                        {key: "Ctrl+Enter", action: "Preview highlighted or first result"},
+                        {key: "Ctrl+Enter", action: "Preview (or right-click a row)"},
+                        {key: "B / F on card", action: "Build / champion report"},
+                        {key: "R / Del / Backspace", action: "Remove hovered manual pick"},
                         {key: "Ctrl+D", action: "Toggle highlighted favorite"},
                         {key: "Ctrl+Shift+R", action: "Reset manual draft"},
                         {key: "Esc", action: "Clear search or go back"}

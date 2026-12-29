@@ -179,7 +179,7 @@ impl Dataset {
     }
 
     /// Returns the most likely role assignment and, per champion, the normalized
-    /// probability of each role. Mirrors the Tauri `getTeamComps`/`predictRoles`.
+    /// probability of each role.
     pub fn predict_roles(
         &self,
         team: &Team,

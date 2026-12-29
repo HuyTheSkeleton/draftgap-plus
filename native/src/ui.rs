@@ -31,7 +31,7 @@ slint::slint! {
         out property <color> gain: #4ade80;
         out property <color> loss: #f87171;
 
-        // Match getRatingClass in apps/frontend/src/utils/rating.ts before display rounding.
+        // Apply thresholds before display rounding.
         public pure function rating(rate: float) -> color {
             return rate < 0.45 ? #ff4e50 : rate < 0.485 ? #fcb1b2 : rate < 0.515 ? #fafafa
                 : rate < 0.53 ? rgb(126, 164, 244) : rate < 0.55 ? #3273fa : rate >= 0.55 ? #ff9b00 : #fafafa;
@@ -178,7 +178,6 @@ slint::slint! {
             }
         }
     }
-    // Same 31×31 artwork as the frontend role components.
     component RoleIcon inherits Image {
         in property <int> slot;
         source: slot == 0 ? @image-url("../roles/top.svg") : slot == 1 ? @image-url("../roles/jungle.svg")

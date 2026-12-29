@@ -2,7 +2,7 @@ name: Native Windows package
 on:
   workflow_dispatch:
   push:
-    tags: ['native-v*']
+    tags: ["native-v*"]
 
 permissions:
   contents: read
@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: "3.12"
       - name: Validate Cargo versions and stable tag
         id: metadata
         run: |
@@ -37,14 +37,14 @@ jobs:
           targets: x86_64-pc-windows-msvc
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: "8.0.x"
       - name: Install WiX CLI
         run: dotnet tool install --global wix --version 5.0.2
       - run: python -B -m unittest discover -s packaging
       - run: cargo test --locked --all-targets
       - name: Build x64 release with static MSVC runtime
         env:
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --locked --release --target x86_64-pc-windows-msvc
       - name: Build offline verifier with independent public key
         env:
@@ -96,9 +96,7 @@ jobs:
             exit 1
           fi
           sha256sum --check SHA256SUMS.txt
-          # Preserve the verified Tauri feed byte-for-byte for installed legacy clients.
-          gh release download v4.6.0 --pattern latest.json
-          echo 'd6cd5473a0f00fbc09e5a2cbcb84c0860aec49d4199396a5a52492b63d06a8f7  latest.json' | sha256sum --check -
+
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --latest=false \
             --title "DraftGap+ $VERSION" --notes-file INSTALL.md \
-            "DraftGapPlus-$VERSION-windows-x86_64.msi" native-windows-x86_64.json latest.json SHA256SUMS.txt INSTALL.md
+            "DraftGapPlus-$VERSION-windows-x86_64.msi" native-windows-x86_64.json SHA256SUMS.txt INSTALL.md

@@ -1,18 +1,11 @@
 {
-    "name": "draftgap",
-    "version": "4.6.0",
-    "scripts": {
-        "bump-version": "pnpm typecheck && tsx scripts/bump-version.ts",
-        "typecheck": "turbo typecheck",
-        "dev": "pnpm run --filter @draftgap/frontend dev",
-        "tauri": "pnpm run --filter @draftgap/frontend tauri"
-    },
-    "devDependencies": {
-        "@types/node": "^25.4.0",
-        "tsx": "^4.21.0"
-    },
-    "dependencies": {
-        "turbo": "^2.8.15"
-    },
-    "packageManager": "pnpm@9.2.0"
+  "name": "draftgap",
+  "version": "4.6.0",
+  "scripts": {
+    "typecheck": "turbo typecheck"
+  },
+  "dependencies": {
+    "turbo": "^2.8.15"
+  },
+  "packageManager": "pnpm@9.2.0"
 }

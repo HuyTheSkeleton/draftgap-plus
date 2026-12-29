@@ -1,6 +1,6 @@
-# DraftGap+ (Windows preview)
+# DraftGap+ (Windows)
 
-This standalone Rust/Slint preview is separate from the Tauri app. It supports manual drafts and read-only Windows League champion select (locked picks, bans and optional hover analysis). It defaults to medium risk and a 7,500 weekly game threshold. Windows x64 builds support signed updates with explicit consent; this preview has no production key yet.
+The standalone Rust/Slint app supports manual drafts and read-only Windows League champion select (locked picks, bans and optional hover analysis). It defaults to medium risk and a 7,500 weekly game threshold. Windows x64 builds support signed updates with explicit consent.
 
 ## Optional one-match diagnostic (Windows)
 
@@ -17,21 +17,21 @@ On exit the app saves the normal window bounds and maximized state in `%LOCALAPP
 Two optional switches in **Settings** are off by default:
 
 - **Minimize in game** minimizes the window when a match starts. DraftGap+ restores it when League reconnects to the lobby or a new draft, but only if the app minimized it. Manually restoring it during the game cancels that automatic restore. Launching the app during a match leaves it visible.
-- **Start with Windows** registers this executable for your Windows account at sign-in. It uses a separate `DraftGapPlusNative` entry, not the Tauri startup setting. Turn it off before moving or deleting a portable copy, then enable it from the new location if desired.
+- **Start with Windows** registers this executable for your Windows account at sign-in. It uses a separate `DraftGapPlusNative` entry. Turn it off before moving or deleting a portable copy, then enable it from the new location if desired.
 
 ## Settings and favorites
 
 **Unavailable in live select** uses the local League client's pickable champion list, including any free rotation or temporary access allowed by that queue. It applies only to live ally suggestions, after ranking and tier assignment. **Bottom** (default) puts unpickable champions after playable ones, even when starred. **In place** keeps their usual order. Both dim unavailable rows. **Hidden** removes them from the list. The preference is saved, but the list is discarded when select ends. If League returns no usable list, normal suggestions remain visible. Manual drafts and opponent suggestions are unaffected.
 
-**Banned suggestions** controls where champions banned in live select appear. **Bottom** (default, matching the Tauri app) puts them after other rows and dims them, **In place** keeps their usual order and dims them, and **Hidden** removes them. Bans never affect scoring or tiers.
+**Banned suggestions** controls where champions banned in live select appear. **Bottom** (default) puts them after other rows and dims them, **In place** keeps their usual order and dims them, and **Hidden** removes them. Bans never affect scoring or tiers.
 
-**Advanced winrates** (on by default, matching the Tauri app) shows the Champions, Matchups and Duos component winrates in the recommendation table. Turning it off shows the native pair highlights instead: each candidate's largest adjusted duo and opponent effect by absolute magnitude.
+**Advanced winrates** (on by default) shows the Champions, Matchups and Duos component winrates in the recommendation table. Turning it off shows the native pair highlights instead: each candidate's largest adjusted duo and opponent effect by absolute magnitude.
 
 Star an ally recommendation or press **Ctrl+D** on a highlighted row to toggle a champion-role favorite. Use an empty manual draft to browse all eligible picks. Favorites only limits ally suggestions to starred champion-role combinations. Favorites first pins them above other ally picks while keeping their original tiers. Neither option changes opponent recommendations, draft scoring, bans, or filled-role exclusions. Minimum games means the weekly estimate from the last 30 days, not the current patch game count. Lower risk puts more weight on prior expectations. Ignoring base winrates leaves matchup and duo effects active for both sides.
 
 **League client integration** can be turned off in Settings to stop all League discovery and session requests. While off, the header shows **Disabled** and the manual board stays usable. **Import favorites** appears in Settings when the League client reports favorite positions on its champion grid; it adds those champion-role pairs to your favorites.
 
-Scoring, favorites, hover analysis, banned/unavailable placement, advanced winrates, League client integration, and stats site preferences save automatically to `%LOCALAPPDATA%\DraftGapPlus\settings.json`, separate from the dataset cache and the original Tauri preferences. If the file cannot be read, the app uses defaults without overwriting it. Move the damaged file aside and restart to save again.
+Scoring, favorites, hover analysis, banned/unavailable placement, advanced winrates, League client integration, and stats site preferences save automatically to `%LOCALAPPDATA%\DraftGapPlus\settings.json`, separate from the dataset cache. If the file cannot be read, the app uses defaults without overwriting it. Move the damaged file aside and restart to save again.
 
 The app downloads the public v5 patch and 30-day datasets from bucket.draftgap.com and portrait sheets and on-demand champion splash images from Riot Data Dragon. Art requests include the champion ID, not League credentials or summoner names. Files are cached in `%LOCALAPPDATA%\DraftGapPlus\native-v5`. Cached datasets are refreshed on launch after one hour, with fallback to saved copies if a refresh fails. League discovery checks for the client process every five seconds while offline, using PowerShell and CIM to connect. Session requests go only to the local client.
 
@@ -44,11 +44,11 @@ When champion select has ended and `League of Legends.exe` is running, the worke
 Install stable Rust (MSVC toolchain) and Visual Studio Build Tools with Desktop development with C++ and a Windows SDK. Restart your terminal, then run:
 
 ```powershell
-cargo test --manifest-path native/Cargo.toml --all-targets
-cargo run --manifest-path native/Cargo.toml --release
+cargo test --manifest-path native/Cargo.toml --locked --all-targets
+cargo run --manifest-path native/Cargo.toml --locked --release
 ```
 
-The first build downloads dependencies from crates.io. Include the generated `native/Cargo.lock` in version control after the first successful build. The release executable is `native/target/release/draftgap-native.exe`. The native app has no Node, pnpm, Tauri or frontend build dependency; its fonts, tray icon and role assets are under `native/`.
+The first build downloads dependencies from crates.io. The release executable is `native/target/release/draftgap-native.exe`. The native app has no Node or pnpm build dependency; its fonts, tray icon and role assets are under `native/`.
 
 ## Role corrections and champion analysis
 
@@ -106,5 +106,3 @@ Stable discovery uses `https://github.com/HuyTheSkeleton/draftgap-plus/releases/
 See [Windows MSI packaging and private upgrade rehearsal](packaging/README.md) for key provisioning and a two-build test. The packaging workflow does not publish releases.
 
 The JSON manifest uses `channel` (`native-windows-x86_64`), `version` (SemVer), `sha256` and `signature` (both standard padded Base64). Sign the UTF-8 bytes of `draftgap-update-v1\n{channel}\n{version}\n{sha256}` with LF separators and no trailing newline. Only strictly newer versions qualify; build metadata does not affect precedence.
-
-Keep the Tauri `latest.json` and signing workflow intact for installed clients. Before publishing a native release, verify signed packages, test upgrades and rollback, and validate the migration from a real Tauri installation.

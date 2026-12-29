@@ -174,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_legacy_tauri_releases() {
+    fn rejects_legacy_releases() {
         let legacy = r#"{"version":"4.6.0","platforms":{"windows-x86_64":{}}}"#;
         assert!(available_version(legacy, &Version::new(0, 1, 0)).is_err());
     }

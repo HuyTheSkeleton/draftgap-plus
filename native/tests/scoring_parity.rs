@@ -89,14 +89,14 @@ fn compare(patch: &Dataset, days: &Dataset, cases: Vec<Case>) {
 }
 
 #[test]
-fn tauri_460_offline() {
+fn baseline_460_offline() {
     let data = reference();
     compare(&data.patch, &data.days, data.small);
 }
 
 #[test]
 #[ignore = "requires the exact Milestone A datasets in native/target"]
-fn tauri_460_full_roster() {
+fn baseline_460_full_roster() {
     let data = reference();
     let load = |name: &str| {
         let bytes = std::fs::read(format!("target/{name}.json")).unwrap();

@@ -55,7 +55,6 @@ impl Default for Settings {
             ban_placement: Unavailable::Bottom,
             show_advanced_winrates: true,
             disable_league_client_integration: false,
-            // Match the Tauri app's default build site.
             site: "LoLTheory".into(),
             pool: Default::default(),
         }

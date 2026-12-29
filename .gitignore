@@ -3,3 +3,6 @@ node_modules/
 .turbo
 AGENTS.md
 /apps/native/HANDOFF.md
+/apps/native/HISTORY.md
+/apps/*/dist/
+/apps/*/*/target/

@@ -1,4 +1,4 @@
-// Run from native/ with the workspace dependencies installed. Never rewrite a baseline.
+// Run only in a separate pinned checkout; see tests/README.md. Never rewrite a baseline.
 require("tsx/cjs");
 const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
@@ -26,7 +26,7 @@ execFileSync("git", [
   "../packages/core/src",
   "../apps/frontend/src",
 ]);
-// Execute the private tier function without importing Solid providers or editing Tauri.
+// Execute the private tier function without importing Solid providers.
 const source = fs.readFileSync(
   "../apps/frontend/src/contexts/DraftSuggestionsContext.tsx",
   "utf8",

@@ -25,7 +25,7 @@ pub fn build_url(name: &str, role: &str, site: &str) -> Result<String, &'static 
     Ok(match site {
         "LoLalytics" => format!("https://lolalytics.com/lol/{champion}/build/?lane={long}"),
         "U.GG" => format!("https://u.gg/lol/champions/{champion}/build/{short}"),
-        "OP.GG" => format!("https://op.gg/champions/{champion}/{short}/build"),
+        "OP.GG" => format!("https://op.gg/lol/champions/{champion}/build/{short}"),
         "Coachless" => format!("https://coachless.gg/builds/{champion}?role={short}"),
         "LoLTheory" => format!("https://loltheory.gg/lol/champion/{champion}/build-runes/{long}"),
         _ => return Err("Select a statistics site."),
@@ -41,7 +41,7 @@ mod tests {
         let expected = [
             "https://lolalytics.com/lol/wukong/build/?lane=middle",
             "https://u.gg/lol/champions/wukong/build/mid",
-            "https://op.gg/champions/wukong/mid/build",
+            "https://op.gg/lol/champions/wukong/build/mid",
             "https://coachless.gg/builds/wukong?role=mid",
             "https://loltheory.gg/lol/champion/wukong/build-runes/middle",
         ];

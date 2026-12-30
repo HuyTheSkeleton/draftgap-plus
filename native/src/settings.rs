@@ -33,6 +33,7 @@ pub struct Settings {
     pub scoring: Scoring,
     pub analyze_hovers: bool,
     pub auto_minimize: bool,
+    pub auto_open_on_turn: bool,
     pub favorites_first: bool,
     pub last_favorites_offer_utc: Option<i64>,
     pub unavailable: Unavailable,
@@ -49,6 +50,7 @@ impl Default for Settings {
             scoring: Scoring::default(),
             analyze_hovers: false,
             auto_minimize: false,
+            auto_open_on_turn: true,
             favorites_first: false,
             last_favorites_offer_utc: None,
             unavailable: Unavailable::Bottom,
@@ -160,6 +162,7 @@ mod tests {
             unavailable: Unavailable::Hidden,
             analyze_hovers: true,
             auto_minimize: true,
+            auto_open_on_turn: false,
             ..Default::default()
         };
         prefs.scoring.risk = 4;
@@ -184,6 +187,7 @@ mod tests {
         assert!(loaded.favorites_offer_due(1_800_604_800));
         assert_eq!(legacy.scoring, Scoring::default());
         assert!(!legacy.auto_minimize);
+        assert!(legacy.auto_open_on_turn);
         assert_eq!(legacy.unavailable, Unavailable::Bottom);
         assert_eq!(legacy.ban_placement, Unavailable::Bottom);
         assert!(legacy.show_advanced_winrates);

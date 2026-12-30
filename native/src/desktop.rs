@@ -29,7 +29,8 @@ use windows_sys::Win32::{
     },
     System::Threading::{CreateEventW, SetEvent, WaitForSingleObject, INFINITE},
     UI::WindowsAndMessaging::{
-        GetWindowPlacement, SetWindowPlacement, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, WINDOWPLACEMENT,
+        GetWindowPlacement, SetWindowPlacement, SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, WINDOWPLACEMENT,
         WPF_RESTORETOMAXIMIZED,
     },
 };
@@ -62,17 +63,41 @@ enum GameAction {
     Restore,
 }
 
+fn local_pick_action(event: &Event) -> Option<Option<i64>> {
+    match event {
+        Event::Draft { allies, live, .. }
+            if live.local_picking
+                && live.local_slot().is_none_or(|slot| allies[slot].is_none()) =>
+        {
+            Some(live.local_pick_action)
+        }
+        _ => None,
+    }
+}
+
+fn pick_turn_started(previous: Option<&Event>, event: &Event) -> bool {
+    let Some(current) = local_pick_action(event) else {
+        return false;
+    };
+    let Some(previous) = previous else {
+        return false;
+    };
+    local_pick_action(previous) != Some(current)
+}
+
 fn game_action(
     previous: Option<&Event>,
     event: &Event,
-    enabled: bool,
+    auto_minimize: bool,
+    auto_open_on_turn: bool,
     owned: bool,
     minimized: bool,
+    focused: bool,
 ) -> Option<GameAction> {
     match event {
         // Opening the app during an existing match is an explicit request to see it.
         Event::InGame
-            if enabled
+            if auto_minimize
                 && !minimized
                 && matches!(
                     previous,
@@ -81,7 +106,14 @@ fn game_action(
         {
             Some(GameAction::Minimize)
         }
-        Event::Lobby | Event::Draft { .. } if enabled && owned && minimized => {
+        Event::Draft { .. }
+            if auto_open_on_turn
+                && pick_turn_started(previous, event)
+                && (minimized || !focused) =>
+        {
+            Some(GameAction::Restore)
+        }
+        Event::Lobby | Event::Draft { .. } if auto_minimize && owned && minimized => {
             Some(GameAction::Restore)
         }
         _ => None,
@@ -89,21 +121,27 @@ fn game_action(
 }
 
 pub fn sync_game(app: &DraftWindow, previous: Option<&Event>, event: &Event) {
-    if !app.get_windows_desktop() || (!matches!(event, Event::InGame) && !app.get_game_minimized())
+    if !app.get_windows_desktop()
+        || (!matches!(event, Event::InGame)
+            && !app.get_game_minimized()
+            && !(app.get_auto_open_on_turn() && pick_turn_started(previous, event)))
     {
         return;
     }
-    let minimized = app
+    let state = app
         .window()
-        .with_winit_window(|w| w.is_minimized())
-        .flatten();
-    let Some(minimized) = minimized else { return };
+        .with_winit_window(|w| (w.is_minimized(), w.has_focus()));
+    let Some((Some(minimized), focused)) = state else {
+        return;
+    };
     match game_action(
         previous,
         event,
         app.get_auto_minimize(),
+        app.get_auto_open_on_turn(),
         app.get_game_minimized(),
         minimized,
+        focused,
     ) {
         Some(GameAction::Minimize) => {
             app.set_game_minimized(true);
@@ -116,29 +154,112 @@ pub fn sync_game(app: &DraftWindow, previous: Option<&Event>, event: &Event) {
 
 #[test]
 fn match_window_respects_user_actions() {
-    use Event::{InGame, Lobby, Offline};
-    let start =
-        |previous, enabled, minimized| game_action(previous, &InGame, enabled, false, minimized);
+    use draftgap_native::league::Live;
+    use Event::{Draft, InGame, Lobby, Offline};
+    let draft = |local_picking, action_id, locked: bool| Draft {
+        allies: [locked.then(|| "103".into()), None, None, None, None],
+        enemies: Default::default(),
+        hovers: Default::default(),
+        assigned: [[None; 5]; 2],
+        bans: Vec::new(),
+        live: Live {
+            cells: [[Some(1), None, None, None, None], [None; 5]],
+            local: Some(1),
+            local_pick_action: action_id,
+            local_picking,
+            ..Live::default()
+        },
+    };
+    let start = |previous, enabled, minimized| {
+        game_action(previous, &InGame, enabled, true, false, minimized, false)
+    };
     assert_eq!(start(Some(&Lobby), true, false), Some(GameAction::Minimize));
     assert_eq!(start(None, true, false), None);
     assert_eq!(start(Some(&Lobby), false, false), None);
     assert_eq!(start(Some(&Lobby), true, true), None);
-    assert_eq!(game_action(Some(&InGame), &Offline, true, true, true), None);
     assert_eq!(
-        game_action(Some(&Offline), &Lobby, true, true, true),
+        game_action(Some(&InGame), &Offline, true, true, true, true, false),
+        None
+    );
+    assert_eq!(
+        game_action(Some(&Offline), &Lobby, true, true, true, true, false),
         Some(GameAction::Restore)
     );
-    assert_eq!(game_action(Some(&InGame), &Lobby, true, false, true), None);
-    assert_eq!(game_action(Some(&InGame), &Lobby, true, true, false), None);
-    assert_eq!(game_action(Some(&InGame), &Lobby, false, true, true), None);
+    assert_eq!(
+        game_action(Some(&InGame), &Lobby, true, true, false, true, false),
+        None
+    );
+    assert_eq!(
+        game_action(Some(&InGame), &Lobby, true, true, true, false, false),
+        None
+    );
+    assert_eq!(
+        game_action(Some(&InGame), &Lobby, false, true, true, true, false),
+        None
+    );
+
+    let waiting = draft(false, Some(10), false);
+    let my_turn = draft(true, Some(10), false);
+    let next_turn = draft(true, Some(20), false);
+    let locked = draft(true, Some(10), true);
+    assert_eq!(
+        game_action(Some(&waiting), &my_turn, false, true, false, true, false),
+        Some(GameAction::Restore)
+    );
+    assert_eq!(
+        game_action(Some(&waiting), &my_turn, false, true, false, false, false),
+        Some(GameAction::Restore)
+    );
+    assert_eq!(
+        game_action(Some(&Lobby), &my_turn, false, true, false, false, false),
+        Some(GameAction::Restore)
+    );
+    assert_eq!(
+        game_action(Some(&waiting), &my_turn, false, true, false, false, true),
+        None
+    );
+    assert_eq!(
+        game_action(Some(&waiting), &my_turn, false, false, false, true, false),
+        None
+    );
+    assert_eq!(
+        game_action(None, &my_turn, false, true, false, false, false),
+        None
+    );
+    assert_eq!(
+        game_action(Some(&my_turn), &my_turn, false, true, false, false, false),
+        None
+    );
+    assert_eq!(
+        game_action(Some(&my_turn), &next_turn, false, true, false, false, false),
+        Some(GameAction::Restore)
+    );
+    assert_eq!(
+        game_action(Some(&waiting), &locked, false, true, false, true, false),
+        None
+    );
+}
+
+fn raise_to_front(window: &Window) {
+    let Some(hwnd) = handle(window) else { return };
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+    // SAFETY: the HWND belongs to this live winit window.
+    unsafe {
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+    }
 }
 
 fn restore(app: DraftWindow) {
     app.set_game_minimized(false);
     app.window().with_winit_window(|window| {
         window.set_visible(true);
-        window.set_minimized(false);
+        if window.is_minimized() == Some(true) {
+            window.set_minimized(false);
+        }
+        raise_to_front(window);
         window.focus_window();
+        window.request_redraw();
     });
 }
 

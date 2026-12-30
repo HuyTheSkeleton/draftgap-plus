@@ -1257,6 +1257,7 @@ slint::slint! {
         in property <string> dodge-message;
         in-out property <bool> analyze-hovers: false;
         in-out property <bool> auto-minimize;
+        in-out property <bool> auto-open-on-turn: true;
         in-out property <bool> disable-lcu;
         in property <bool> game-minimized;
         in property <bool> windows-desktop;
@@ -2059,6 +2060,9 @@ slint::slint! {
             background: #000000aa;
             TouchArea { clicked => { root.close-reports(); } }
             Rectangle {
+                // Position explicitly so an empty report layout cannot constrain the window size.
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
                 width: min(760px, root.width - 48px);
                 height: min(root.height - 40px, 180px + (root.trial-pick.key != "" ? 32px : 0px)
                     + (root.report-lines.length > 0 ? 44px + root.report-lines.length * 56px : 0px));
@@ -2301,6 +2305,10 @@ slint::slint! {
                                 HorizontalLayout { height: 38px;
                                     Label { text: "Minimize in game"; horizontal-stretch: 1; }
                                     Switch { checked <=> root.auto-minimize; toggled => { root.save-settings(); } }
+                                }
+                                HorizontalLayout { height: 38px;
+                                    Label { text: "Open when it’s your turn to pick"; horizontal-stretch: 1; }
+                                    Switch { checked <=> root.auto-open-on-turn; toggled => { root.save-settings(); } }
                                 }
                                 HorizontalLayout { height: 38px;
                                     Label { text: "Start with Windows"; horizontal-stretch: 1; }

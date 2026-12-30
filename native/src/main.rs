@@ -1993,22 +1993,6 @@ impl Board {
             self.last_select = None;
             return;
         }
-        if matches!(self.event, Some(Event::InGame)) && !matches!(next, Event::InGame) {
-            if let Some(game) = self.last_select.take() {
-                self.manual = game.locks;
-                self.order = game.order;
-                self.manual_hints = Default::default();
-                self.unlocked.clear();
-                clear_filters(w);
-                let enemy = self.manual[0].iter().all(Option::is_some)
-                    && self.manual[1].iter().any(Option::is_none);
-                w.set_manual_opponent(enemy);
-                w.set_opponent(enemy);
-                w.set_manual_position(-1);
-                w.set_card_menu(false);
-                w.invoke_close_reports();
-            }
-        }
         if matches!(next, Event::Draft { .. }) {
             self.last_select = None;
         } else if let Some(Event::Draft {
@@ -2036,13 +2020,28 @@ impl Board {
         }
         // The session can disappear shortly before Windows sees the game process.
         // Don't promote an old dodge if an unrelated match starts much later.
-        if !matches!(self.event, Some(Event::InGame))
-            && self
-                .last_select
-                .as_ref()
-                .is_some_and(|s| s.ended.elapsed() > std::time::Duration::from_secs(30))
+        if self
+            .last_select
+            .as_ref()
+            .is_some_and(|s| s.ended.elapsed() > std::time::Duration::from_secs(30))
         {
             self.last_select = None;
+        }
+        if matches!(next, Event::InGame) && !matches!(self.event, Some(Event::InGame)) {
+            if let Some(game) = self.last_select.take() {
+                self.manual = game.locks;
+                self.order = game.order;
+                self.manual_hints = Default::default();
+                self.unlocked.clear();
+                clear_filters(w);
+                let enemy = self.manual[0].iter().all(Option::is_some)
+                    && self.manual[1].iter().any(Option::is_none);
+                w.set_manual_opponent(enemy);
+                w.set_opponent(enemy);
+                w.set_manual_position(-1);
+                w.set_card_menu(false);
+                w.invoke_close_reports();
+            }
         }
     }
 
@@ -2308,6 +2307,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     w.set_analyze_hovers(preferences.analyze_hovers);
     w.set_auto_minimize(preferences.auto_minimize);
+    w.set_auto_open_on_turn(preferences.auto_open_on_turn);
     w.set_disable_lcu(preferences.disable_league_client_integration);
     w.set_site_index(preferences.site_index() as i32);
 
@@ -2359,6 +2359,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let was_disabled = prefs.disable_league_client_integration;
         prefs.analyze_hovers = w.get_analyze_hovers();
         prefs.auto_minimize = w.get_auto_minimize();
+        prefs.auto_open_on_turn = w.get_auto_open_on_turn();
         prefs.disable_league_client_integration = w.get_disable_lcu();
         prefs.site = SITES
             .get(w.get_site_index() as usize)
@@ -4080,7 +4081,11 @@ mod tests {
         board.receive(&w, Message::League(Event::Lobby));
         assert_eq!(board.manual, manual);
         board.receive(&w, Message::League(Event::InGame));
-        assert_eq!(board.manual, manual);
+        assert_eq!(board.order.each_ref().map(|o| o.0), order);
+        assert_eq!(board.manual[0][3].as_deref(), Some("235"));
+        assert_eq!(board.manual[0].iter().flatten().count(), 1);
+        assert_eq!(board.manual[1].iter().flatten().count(), 2);
+        assert_eq!(board.displayed, board.manual);
         board.receive(&w, Message::League(Event::Offline));
         board.receive(&w, Message::League(Event::Lobby));
         assert_eq!(board.order.each_ref().map(|o| o.0), order);
@@ -4113,7 +4118,9 @@ mod tests {
         board.receive(&w, Message::League(draft));
         let final_teams = board.teams.clone();
         board.receive(&w, Message::League(Event::InGame));
-        board.last_select.as_mut().unwrap().ended -= std::time::Duration::from_secs(1800);
+        assert_eq!(board.teams, final_teams);
+        assert_eq!(board.manual, final_teams);
+        assert_eq!(w.get_manual_position(), -1);
         board.receive(&w, Message::League(Event::Lobby));
         assert_eq!(board.teams, final_teams);
         assert_eq!(w.get_manual_position(), -1);
@@ -6082,5 +6089,102 @@ mod tests {
         assert!(!w.get_report_open());
         assert!(!w.get_live());
         assert_eq!(board.teams, board.manual);
+    }
+
+    #[test]
+    fn right_click_preview_keeps_window_size_constraints() {
+        use slint::platform::software_renderer::SoftwareRenderer;
+        use slint::platform::{PointerEventButton, WindowAdapter, WindowEvent, WindowProperties};
+
+        struct ProbingAdapter {
+            window: slint::Window,
+            renderer: SoftwareRenderer,
+            size: std::cell::Cell<PhysicalSize>,
+            constraints: RefCell<Vec<platform::LayoutConstraints>>,
+        }
+        impl WindowAdapter for ProbingAdapter {
+            fn window(&self) -> &slint::Window {
+                &self.window
+            }
+            fn size(&self) -> PhysicalSize {
+                self.size.get()
+            }
+            fn set_size(&self, size: slint::WindowSize) {
+                self.size.set(size.to_physical(1.0));
+                self.window.dispatch_event(WindowEvent::Resized {
+                    size: size.to_logical(1.0),
+                });
+            }
+            fn renderer(&self) -> &dyn platform::Renderer {
+                &self.renderer
+            }
+            fn update_window_properties(&self, properties: WindowProperties<'_>) {
+                self.constraints
+                    .borrow_mut()
+                    .push(properties.layout_constraints());
+            }
+        }
+        struct ProbingPlatform(Rc<ProbingAdapter>);
+        impl platform::Platform for ProbingPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let adapter = Rc::new_cyclic(|weak| ProbingAdapter {
+            window: slint::Window::new(weak.clone()),
+            renderer: SoftwareRenderer::new(),
+            size: std::cell::Cell::new(PhysicalSize::new(1600, 900)),
+            constraints: RefCell::new(Vec::new()),
+        });
+        platform::set_platform(Box::new(ProbingPlatform(adapter.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.show().unwrap();
+        adapter.set_size(PhysicalSize::new(1600, 900).into());
+        let board = Rc::new(RefCell::new(Board::default()));
+        setup_reports(&w, &board);
+        board
+            .borrow_mut()
+            .receive(&w, Message::Loaded(Ok(fixture_data())));
+        let render = || {
+            platform::update_timers_and_animations();
+            let sz = adapter.size.get();
+            adapter.renderer.render(
+                &mut vec![Rgb8Pixel::default(); (sz.width * sz.height) as usize],
+                sz.width as usize,
+            );
+        };
+        render();
+        let expected = *adapter.constraints.borrow().last().unwrap();
+        assert_eq!(expected.min, Some(slint::LogicalSize::new(980., 635.)));
+        assert_eq!(expected.max, None);
+        assert_eq!(expected.preferred, slint::LogicalSize::new(1220., 790.));
+
+        adapter.constraints.borrow_mut().clear();
+        let pos = slint::LogicalPosition::new(500., 300.);
+        w.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: pos });
+        render();
+        w.window().dispatch_event(WindowEvent::PointerPressed {
+            position: pos,
+            button: PointerEventButton::Right,
+        });
+        w.window().dispatch_event(WindowEvent::PointerReleased {
+            position: pos,
+            button: PointerEventButton::Right,
+        });
+        render();
+        assert!(w.get_report_open());
+        assert_eq!(w.get_report().lines.row_count(), 0);
+        for constraints in adapter.constraints.borrow().iter() {
+            assert_eq!(*constraints, expected);
+        }
+        w.invoke_close_reports();
+        render();
+        for constraints in adapter.constraints.borrow().iter() {
+            assert_eq!(*constraints, expected);
+        }
     }
 }

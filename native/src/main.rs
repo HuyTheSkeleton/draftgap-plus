@@ -32,6 +32,7 @@ use ui::{DamageMix, Detail, DraftWindow, Metric, Pick, Portrait, Row};
 
 enum Message {
     League(Event),
+    LeagueAction(league::ActionResult),
     Pickable(HashSet<String>),
     GridFavorites(Vec<(String, usize)>),
     Loaded(Result<Data, String>),
@@ -144,6 +145,16 @@ struct LastSelect {
 }
 
 #[derive(Default)]
+struct LocalHover {
+    clicked_key: Option<String>,
+    pending_hover: Option<String>,
+    preferred_role: Option<usize>,
+    synced_hover: Option<(String, Option<usize>)>,
+    locking: bool,
+    action_error: Option<String>,
+}
+
+#[derive(Default)]
 struct Board {
     scores: Option<CachedScores>,
     prefs: settings::Settings,
@@ -158,6 +169,8 @@ struct Board {
     unlocked: HashSet<String>,
     overrides: [Team; 2],
     event: Option<Event>,
+    local_hover: LocalHover,
+    lcu_commands: Option<mpsc::Sender<league::Command>>,
     pickable: Option<HashSet<String>>,
     grid_favorites: Vec<(String, usize)>,
     teams: [Team; 2],
@@ -281,6 +294,129 @@ fn metric(title: &str, rate: f64, absolute: bool) -> Metric {
     }
 }
 impl Board {
+    fn local_pick_info(&self) -> Option<(Option<i64>, bool, Option<&str>)> {
+        if self.prefs.disable_league_client_integration {
+            return None;
+        }
+        let Some(Event::Draft { allies, live, .. }) = &self.event else {
+            return None;
+        };
+        let slot = live.local_slot()?;
+        if allies[slot].is_some() {
+            return None;
+        }
+        Some((
+            live.local_pick_action,
+            live.local_picking,
+            live.local_hover.as_deref(),
+        ))
+    }
+
+    fn effective_local_hover(&self) -> Option<&str> {
+        let (_, _, lcu_hover) = self.local_pick_info()?;
+        self.local_hover.pending_hover.as_deref().or(lcu_hover)
+    }
+
+    fn local_hover_display_slot(&self) -> Option<usize> {
+        let Some(Event::Draft { allies, live, .. }) = &self.event else {
+            return None;
+        };
+        let position = live.ally_position(live.local)?;
+        let source = live.slots[0][position];
+        if allies[source].is_some() {
+            return None;
+        }
+        self.effective_local_hover()?;
+        Some(self.live_order[0].0[position])
+    }
+
+    fn local_assigned_role(&self) -> Option<usize> {
+        let Some(Event::Draft { assigned, live, .. }) = &self.event else {
+            return None;
+        };
+        assigned[0][live.local_slot()?]
+    }
+
+    fn hover_live(&mut self, w: &DraftWindow, key: &str, slot: i32) {
+        if !w.get_live() || w.get_opponent() {
+            return;
+        }
+        let Some((Some(action_id), _, _)) = self.local_pick_info() else {
+            return;
+        };
+        let Ok(champion_id) = key.parse::<i64>() else {
+            return;
+        };
+        if champion_id <= 0 {
+            return;
+        }
+        if let Some(Event::Draft {
+            allies,
+            enemies,
+            bans,
+            ..
+        }) = &self.event
+        {
+            if bans.iter().any(|b| b == key)
+                || allies
+                    .iter()
+                    .chain(enemies)
+                    .flatten()
+                    .any(|locked| locked == key)
+            {
+                return;
+            }
+        }
+        if self
+            .pickable
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(key))
+        {
+            return;
+        }
+        self.local_hover.clicked_key = Some(key.to_string());
+        self.local_hover.pending_hover = Some(key.to_string());
+        self.local_hover.preferred_role = (0..5).contains(&slot).then_some(slot as usize);
+        self.local_hover.synced_hover = None;
+        self.local_hover.locking = false;
+        self.local_hover.action_error = None;
+        if let Some(tx) = &self.lcu_commands {
+            let _ = tx.send(league::Command::Hover {
+                action_id,
+                champion_id,
+            });
+        }
+        w.invoke_suppress_hints();
+        self.render(w);
+    }
+
+    fn lock_in(&mut self, w: &DraftWindow) {
+        if !w.get_live() || self.local_hover.locking || self.local_hover.clicked_key.is_none() {
+            return;
+        }
+        let Some((Some(action_id), true, _)) = self.local_pick_info() else {
+            return;
+        };
+        let Some(key) = self.effective_local_hover() else {
+            return;
+        };
+        let Ok(champion_id) = key.parse::<i64>() else {
+            return;
+        };
+        if champion_id <= 0 {
+            return;
+        }
+        self.local_hover.locking = true;
+        self.local_hover.action_error = None;
+        if let Some(tx) = &self.lcu_commands {
+            let _ = tx.send(league::Command::LockIn {
+                action_id,
+                champion_id,
+            });
+        }
+        self.render(w);
+    }
+
     fn toggle_hint(&mut self, w: &DraftWindow, side: usize, position: usize, role: usize) {
         if w.get_live()
             || position >= 5
@@ -1302,6 +1438,7 @@ impl Board {
             slot: slot as i32,
             art: Default::default(),
             hovering: false,
+            local_hover: false,
             icon: champ
                 .and_then(|c| self.icons.get(&c.id))
                 .cloned()
@@ -1336,14 +1473,23 @@ impl Board {
                                     .cloned()
                                     .unwrap_or_default();
                             }
+                            let mut local_hover = false;
                             if let Some(Event::Draft { hovers, .. }) = &self.event {
-                                pick.pinned = self.overrides[i][slot] == *key;
-                                pick.hovering = hovers[i].contains(key);
+                                local_hover =
+                                    i == 0 && self.local_hover_display_slot() == Some(slot);
+                                pick.pinned = !local_hover && self.overrides[i][slot] == *key;
+                                pick.hovering = local_hover || hovers[i].contains(key);
+                                pick.local_hover = local_hover;
                             } else {
                                 pick.pinned = !self.unlocked.contains(k);
                             }
+                            let label_slot = if local_hover && pick.hint_role >= 0 {
+                                pick.hint_role as usize
+                            } else {
+                                slot
+                            };
                             pick.roles = model(role_labels(
-                                slot,
+                                label_slot,
                                 self.role_probs[i].get(k).map(Vec::as_slice),
                             ));
                         }
@@ -1424,6 +1570,17 @@ impl Board {
                             }
                         }
                     }
+                    // Local hover displays on the player's card without ever affecting scoring.
+                    if i == 0 {
+                        if let (Some(key), Some(position)) =
+                            (self.effective_local_hover(), live.ally_position(live.local))
+                        {
+                            let display_slot = self.live_order[0].0[position];
+                            if team[display_slot].is_none() {
+                                team[display_slot] = Some(key.to_string());
+                            }
+                        }
+                    }
                     self.displayed[i] = team;
                 }
                 w.set_connection("Champ select".into());
@@ -1463,6 +1620,18 @@ impl Board {
             None | Some(Event::Draft { .. } | Event::InGame)
         ));
         w.set_live(!disabled && matches!(self.event, Some(Event::Draft { .. })));
+        let local_info = self.local_pick_info();
+        let can_hover = w.get_live() && local_info.is_some_and(|(action, _, _)| action.is_some());
+        let hovered_key = self.effective_local_hover().map(str::to_string);
+        let lock_in_visible =
+            can_hover && self.local_hover.clicked_key.is_some() && hovered_key.is_some();
+        let lock_in_enabled = lock_in_visible
+            && !self.local_hover.locking
+            && local_info.is_some_and(|(_, picking, _)| picking);
+        w.set_can_hover(can_hover);
+        w.set_lock_in_visible(lock_in_visible);
+        w.set_lock_in_enabled(lock_in_enabled);
+        w.set_lock_in_busy(self.local_hover.locking);
         if !w.get_live() {
             self.grid_favorites.clear();
             w.set_offer_import(false);
@@ -1479,10 +1648,14 @@ impl Board {
         if let (Some(data), Some(tx)) = (&self.data, &self.requests) {
             let mut visible = Vec::with_capacity(10);
             for (side, team) in self.displayed.iter().enumerate() {
-                for key in team.iter().flatten() {
+                for (slot, key) in team.iter().enumerate() {
+                    let Some(key) = key else { continue };
                     if let Some(champ) = data.current.champions.get(key) {
-                        let hovering = matches!(&self.event, Some(Event::Draft { hovers, .. })
-                            if hovers[side].iter().flatten().any(|hover| hover == key));
+                        let local_hover =
+                            side == 0 && self.local_hover_display_slot() == Some(slot);
+                        let hovering = local_hover
+                            || matches!(&self.event, Some(Event::Draft { hovers, .. })
+                                if hovers[side].iter().flatten().any(|hover| hover == key));
                         visible.push((&champ.id, hovering));
                     }
                 }
@@ -1641,20 +1814,55 @@ impl Board {
                 }
             });
         }
+        let hovered_row = if w.get_live() && i == 0 {
+            hovered_key.as_deref().and_then(|key| {
+                let preferred = self
+                    .local_hover
+                    .preferred_role
+                    .or_else(|| self.local_assigned_role());
+                preferred
+                    .and_then(|role| {
+                        rows.iter()
+                            .position(|r| r.key == key && r.slot == role as i32)
+                    })
+                    .or_else(|| rows.iter().position(|r| r.key == key))
+            })
+        } else {
+            None
+        };
+        let hover_target = hovered_row.and_then(|_| {
+            hovered_key
+                .as_ref()
+                .map(|key| (key.clone(), self.local_hover.preferred_role))
+        });
+        let should_scroll = hover_target.is_some() && self.local_hover.synced_hover != hover_target;
+        self.local_hover.synced_hover = hover_target;
         w.set_hint_index(-1);
         w.set_hover_note(SharedString::new());
         // A live update or filter change can put a different champion at the same index.
-        w.set_selected_row(-1);
         w.set_rows(model(rows));
+        w.set_selected_row(hovered_row.map_or(-1, |idx| idx as i32));
+        if should_scroll {
+            w.set_center_scroll_request(w.get_center_scroll_request().wrapping_add(1));
+        }
         w.set_notice(
             if w.get_live() {
-                let status = match (i, pickable, self.prefs.unavailable) {
-                    (1, _, _) => "Opponent picks",
-                    (_, None, _) => "Pickable list unavailable · Showing all eligible picks",
-                    (_, Some(_), settings::Unavailable::Hidden) => "Playable only",
-                    (_, Some(_), _) => "Dimmed champions are not pickable",
-                };
-                format!("Live · {} bans · {status} · Read only", bans.len())
+                if let Some(err) = &self.local_hover.action_error {
+                    format!("Live · {} bans · {err}", bans.len())
+                } else {
+                    let status = match (i, pickable, self.prefs.unavailable) {
+                        (1, _, _) => "Opponent picks",
+                        (_, None, _) => "Pickable list unavailable · Showing all eligible picks",
+                        (_, Some(_), settings::Unavailable::Hidden) => "Playable only",
+                        (_, Some(_), _) => "Dimmed champions are not pickable",
+                    };
+                    let mode = if can_hover && i == 0 {
+                        "Click to hover · Right-click to preview"
+                    } else {
+                        "Read only"
+                    };
+                    format!("Live · {} bans · {status} · {mode}", bans.len())
+                }
             } else {
                 String::new()
             }
@@ -1846,12 +2054,76 @@ impl Board {
                 }
                 self.pickable = Some(ids);
             }
+            Message::LeagueAction(result) => {
+                match result.command {
+                    league::Command::Hover { champion_id, .. } => {
+                        let key = champion_id.to_string();
+                        if !result.ok {
+                            if self.local_hover.pending_hover.as_deref() == Some(key.as_str()) {
+                                self.local_hover.pending_hover = None;
+                            }
+                            if self.local_hover.clicked_key.as_deref() == Some(key.as_str()) {
+                                self.local_hover.clicked_key = None;
+                            }
+                            self.local_hover.action_error =
+                                Some("Could not hover champion in League client".into());
+                        } else {
+                            let lcu_hover = self.local_pick_info().and_then(|(_, _, h)| h);
+                            if lcu_hover == Some(key.as_str())
+                                && self.local_hover.pending_hover.as_deref() == Some(key.as_str())
+                            {
+                                self.local_hover.pending_hover = None;
+                            }
+                        }
+                    }
+                    league::Command::LockIn { .. } => {
+                        if !result.ok {
+                            self.local_hover.locking = false;
+                            self.local_hover.action_error =
+                                Some("Could not lock in champion in League client".into());
+                        }
+                    }
+                }
+            }
             Message::League(mut event) => {
                 if self.prefs.disable_league_client_integration {
                     event = Event::Offline;
                 }
+                let previous_lcu_hover = self
+                    .local_pick_info()
+                    .and_then(|(_, _, hover)| hover.map(str::to_string));
                 if !matches!(event, Event::Draft { .. }) {
                     self.pickable = None;
+                    self.local_hover = LocalHover::default();
+                } else if let Event::Draft { allies, live, .. } = &event {
+                    let local_locked = live.local_slot().is_some_and(|s| allies[s].is_some());
+                    if local_locked || live.local_pick_action.is_none() {
+                        self.local_hover = LocalHover::default();
+                    } else if let Some(pending) = &self.local_hover.pending_hover {
+                        if live.local_hover.as_deref() == Some(pending.as_str()) {
+                            self.local_hover.pending_hover = None;
+                        } else if live.local_hover.is_some()
+                            && live.local_hover != previous_lcu_hover
+                        {
+                            self.local_hover.pending_hover = None;
+                            self.local_hover.preferred_role = None;
+                            if self.local_hover.clicked_key.is_some() {
+                                self.local_hover.clicked_key = live.local_hover.clone();
+                            }
+                        }
+                    } else if live.local_hover.is_none() {
+                        self.local_hover.clicked_key = None;
+                        self.local_hover.preferred_role = None;
+                        self.local_hover.synced_hover = None;
+                        self.local_hover.locking = false;
+                    } else {
+                        if live.local_hover != previous_lcu_hover {
+                            self.local_hover.preferred_role = None;
+                        }
+                        if self.local_hover.clicked_key.is_some() {
+                            self.local_hover.clicked_key = live.local_hover.clone();
+                        }
+                    }
                 }
                 self.track_match(w, &event);
                 #[cfg(windows)]
@@ -2110,6 +2382,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         if disabled && !was_disabled {
             board.event = Some(Event::Offline);
+            board.local_hover = LocalHover::default();
             board.last_select = None;
             board.pickable = None;
             board.overrides = Default::default();
@@ -2215,6 +2488,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let state = board.clone();
     let weak = window.as_weak();
+    window.on_hover_live(move |key, slot| {
+        let w = weak.unwrap();
+        state.borrow_mut().hover_live(&w, &key, slot);
+    });
+    let state = board.clone();
+    let weak = window.as_weak();
+    window.on_lock_in(move || {
+        let w = weak.unwrap();
+        state.borrow_mut().lock_in(&w);
+    });
+    let state = board.clone();
+    let weak = window.as_weak();
     window.on_remove(move |enemy, role| {
         state
             .borrow_mut()
@@ -2230,10 +2515,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .borrow_mut()
             .reset(&weak.unwrap(), Some(enemy as usize))
     });
+    let state = board.clone();
     let weak = window.as_weak();
     window.on_stats(move |enemy, role| {
         let w = weak.unwrap();
-        if let Some(url) = board
+        if let Some(url) = state
             .borrow()
             .pick_build(enemy, role as usize, &w.get_provider())
         {
@@ -2250,12 +2536,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     sender.load();
     let pickable_sender = sender.clone();
     let favorites_sender = sender.clone();
-    league::watch(
+    let action_sender = sender.clone();
+    let commands = league::watch(
         lcu_enabled,
         move |event| sender.send(Message::League(event)),
         move |ids| pickable_sender.send(Message::Pickable(ids)),
         move |favorites| favorites_sender.send(Message::GridFavorites(favorites)),
+        move |result| action_sender.send(Message::LeagueAction(result)),
     );
+    board.borrow_mut().lcu_commands = Some(commands);
     #[cfg(all(windows, target_arch = "x86_64"))]
     let update = updater::start(&window);
     #[cfg(windows)]
@@ -3220,6 +3509,7 @@ mod tests {
                 cells: [[4, 0, 3, 1, 2], [9, 5, 7, 6, 8]].map(|team| team.map(Some)),
                 local: Some(4),
                 next: Some(4),
+                ..Default::default()
             },
         }
     }
@@ -3312,6 +3602,286 @@ mod tests {
         board.receive(&w, Message::League(Event::Lobby));
         assert_eq!(w.get_live_position(), -1);
         assert!(w.get_analyze_hovers() && !w.get_pool_only() && w.get_query().is_empty());
+    }
+
+    #[test]
+    fn live_click_hovers_and_locks_in_without_affecting_draft_calculation() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(980, 635));
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let board = Rc::new(RefCell::new(Board {
+            lcu_commands: Some(cmd_tx),
+            ..Board::default()
+        }));
+        setup_reports(&w, &board);
+        let state = board.clone();
+        let weak = w.as_weak();
+        w.on_hover_live(move |key, slot| state.borrow_mut().hover_live(&weak.unwrap(), &key, slot));
+        let state = board.clone();
+        let weak = w.as_weak();
+        w.on_lock_in(move || state.borrow_mut().lock_in(&weak.unwrap()));
+        board
+            .borrow_mut()
+            .receive(&w, Message::Loaded(Ok(report_data())));
+        w.set_analyze_hovers(true);
+
+        let mut draft = Event::Draft {
+            allies: Team::default(),
+            enemies: [None, None, Some("2".into()), None, None],
+            hovers: Default::default(),
+            assigned: [std::array::from_fn(Some); 2],
+            bans: vec![],
+            live: league::Live {
+                cells: [std::array::from_fn(|i| Some(i as i64)); 2],
+                local: Some(2),
+                next: Some(1),
+                local_hover: Some("2".into()),
+                local_pick_action: Some(14),
+                local_picking: false,
+                ..Default::default()
+            },
+        };
+        if let Event::Draft { live, .. } = &mut draft {
+            live.local_hover = Some("1".into());
+        }
+        board.borrow_mut().receive(&w, Message::League(draft.clone()));
+        // Hovering directly in League shows on the local card without affecting scoring or showing Lock in.
+        assert!(w.get_can_hover());
+        assert!(!w.get_lock_in_visible());
+        assert!(board.borrow().teams[0][2].is_none());
+        let local_card = w.get_allies().row_data(2).unwrap();
+        assert_eq!(local_card.key, "1");
+        assert!(local_card.hovering && local_card.local_hover);
+
+        if let Event::Draft { live, .. } = &mut draft {
+            live.local_hover = None;
+        }
+        board.borrow_mut().receive(&w, Message::League(draft.clone()));
+        w.set_filter(2);
+        board.borrow_mut().render(&w);
+        let baseline_teams = board.borrow().teams.clone();
+        let baseline_rate = w.get_ally_rate();
+        let baseline_winrate = w.get_ally_winrate();
+        let baseline_rows: Vec<_> = w
+            .get_rows()
+            .iter()
+            .map(|r| (r.key, r.slot, r.rate))
+            .collect();
+        assert!(!baseline_rows.is_empty());
+        assert_eq!(baseline_rows[0].0, "1");
+
+        // Right-click in live mode opens the preview report without sending a hover command.
+        click_button(&w, &screen, 350., 260., platform::PointerEventButton::Right);
+        assert!(w.get_report_open());
+        assert_eq!(w.get_trial_pick().key, "1");
+        assert!(cmd_rx.try_recv().is_err());
+        w.invoke_close_reports();
+
+        // Left-click on Opponent tab opens preview instead of hovering locally.
+        if let Event::Draft { enemies, .. } = &mut draft {
+            enemies[2] = None;
+        }
+        board.borrow_mut().receive(&w, Message::League(draft.clone()));
+        w.set_opponent(true);
+        w.set_filter(-1);
+        board.borrow_mut().render(&w);
+        assert!(w.get_rows().row_count() > 0);
+        click_at(&w, &screen, 350., 260.);
+        assert!(w.get_report_open());
+        assert!(!w.get_lock_in_visible());
+        assert!(cmd_rx.try_recv().is_err());
+        w.invoke_close_reports();
+        if let Event::Draft { enemies, .. } = &mut draft {
+            enemies[2] = Some("2".into());
+        }
+        board.borrow_mut().receive(&w, Message::League(draft.clone()));
+        w.set_opponent(false);
+        w.set_filter(2);
+        board.borrow_mut().render(&w);
+
+        // Left-click hovers in both the app and League client and reveals the Lock in bar.
+        click_at(&w, &screen, 350., 260.);
+        assert!(!w.get_report_open());
+        assert_eq!(
+            cmd_rx.try_recv().unwrap(),
+            league::Command::Hover {
+                action_id: 14,
+                champion_id: 1,
+            }
+        );
+        assert!(w.get_lock_in_visible());
+        assert!(!w.get_lock_in_enabled());
+        let card = w.get_allies().row_data(2).unwrap();
+        assert_eq!(card.key, "1");
+        assert!(card.hovering && card.local_hover);
+        assert_eq!(board.borrow().teams, baseline_teams);
+        assert_eq!(w.get_ally_rate(), baseline_rate);
+        assert_eq!(w.get_ally_winrate(), baseline_winrate);
+        assert_eq!(
+            w.get_rows()
+                .iter()
+                .map(|r| (r.key, r.slot, r.rate))
+                .collect::<Vec<_>>(),
+            baseline_rows
+        );
+
+        // When it becomes the local player's pick turn, Lock in becomes enabled on the hovered card.
+        if let Event::Draft { live, .. } = &mut draft {
+            live.local_hover = Some("1".into());
+            live.local_picking = true;
+            live.next = Some(2);
+        }
+        board.borrow_mut().receive(&w, Message::League(draft.clone()));
+        assert!(w.get_lock_in_visible() && w.get_lock_in_enabled());
+        click_at(&w, &screen, 81., 410.);
+        assert_eq!(
+            cmd_rx.try_recv().unwrap(),
+            league::Command::LockIn {
+                action_id: 14,
+                champion_id: 1,
+            }
+        );
+        assert!(w.get_lock_in_busy() && !w.get_lock_in_enabled());
+
+        // A failed lock-in re-enables the button and reports the error.
+        board.borrow_mut().receive(
+            &w,
+            Message::LeagueAction(league::ActionResult {
+                command: league::Command::LockIn {
+                    action_id: 14,
+                    champion_id: 1,
+                },
+                ok: false,
+            }),
+        );
+        assert!(!w.get_lock_in_busy() && w.get_lock_in_enabled());
+        assert!(w.get_notice().contains("Could not lock in"));
+
+        // Confirming the lock in LCU hides Lock in and includes the pick in draft calculations.
+        if let Event::Draft { allies, live, .. } = &mut draft {
+            allies[2] = Some("1".into());
+            live.local_hover = None;
+            live.local_pick_action = None;
+            live.local_picking = false;
+        }
+        board.borrow_mut().receive(&w, Message::League(draft));
+        assert!(!w.get_can_hover());
+        assert!(!w.get_lock_in_visible());
+        assert_eq!(w.get_selected_row(), -1);
+        assert_eq!(board.borrow().teams[0][2].as_deref(), Some("1"));
+        assert!(!w.get_allies().row_data(2).unwrap().hovering);
+        assert_ne!(w.get_ally_rate(), baseline_rate);
+    }
+
+    #[test]
+    fn live_hover_syncs_draft_table_highlight_and_scrolls_to_bottom_pick() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen.clone()))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        w.show().unwrap();
+        screen.set_size(PhysicalSize::new(980, 635));
+        let mut champs = serde_json::Map::new();
+        for i in 1..=30 {
+            let wins = 55000 - i * 300;
+            champs.insert(
+                i.to_string(),
+                serde_json::json!({
+                    "id": format!("Champ{i}"),
+                    "name": format!("Champ {i}"),
+                    "statsByRole": {
+                        "2": { "games": 100000, "wins": wins }
+                    }
+                }),
+            );
+        }
+        let raw = serde_json::to_vec(&serde_json::json!({
+            "version": "16.1",
+            "championData": champs
+        }))
+        .unwrap();
+        let dataset = || draft::Dataset::parse(&raw).unwrap();
+        let data = Data {
+            current: dataset(),
+            history: dataset(),
+            cached: false,
+        };
+        let mut board = Board::default();
+        board.receive(&w, Message::Loaded(Ok(data)));
+        let draw = || {
+            platform::update_timers_and_animations();
+            screen.draw_if_needed(|renderer| {
+                renderer.render(&mut vec![Rgb8Pixel::default(); 980 * 635], 980);
+            });
+        };
+        let mut draft = Event::Draft {
+            allies: Team::default(),
+            enemies: Team::default(),
+            hovers: Default::default(),
+            assigned: [std::array::from_fn(Some); 2],
+            bans: vec![],
+            live: league::Live {
+                cells: [std::array::from_fn(|i| Some(i as i64)); 2],
+                local: Some(2),
+                next: Some(2),
+                local_pick_action: Some(14),
+                local_picking: true,
+                ..Default::default()
+            },
+        };
+        board.receive(&w, Message::League(draft.clone()));
+        draw();
+        assert_eq!(w.get_rows().row_count(), 30);
+        assert_eq!(w.get_selected_row(), -1);
+
+        // Hovering a middle-table champion centers it vertically in the viewport.
+        if let Event::Draft { live, .. } = &mut draft {
+            live.local_hover = Some("16".into());
+        }
+        board.receive(&w, Message::League(draft.clone()));
+        draw();
+        let mid_idx = w
+            .get_rows()
+            .iter()
+            .position(|r| r.key == "16")
+            .unwrap() as i32;
+        assert_eq!(w.get_selected_row(), mid_idx);
+        let row_center_in_view = mid_idx as f32 * 68.0 + 34.0 + w.get_draft_scroll_y();
+        let view_mid = w.get_draft_viewport_height() / 2.0;
+        assert!(
+            (row_center_in_view - view_mid).abs() <= 1.0,
+            "expected row {mid_idx} centered at {view_mid}, got {row_center_in_view}"
+        );
+
+        // Hovering a champion way down at the bottom of the draft table in League scrolls & highlights it.
+        if let Event::Draft { live, .. } = &mut draft {
+            live.local_hover = Some("28".into());
+        }
+        board.receive(&w, Message::League(draft.clone()));
+        draw();
+        let bottom_idx = w
+            .get_rows()
+            .iter()
+            .position(|r| r.key == "28")
+            .unwrap() as i32;
+        assert!(bottom_idx >= 25);
+        assert_eq!(w.get_selected_row(), bottom_idx);
+        assert!(
+            w.get_draft_scroll_y() < -500.0,
+            "expected list to scroll down to row {bottom_idx}, got content-y = {}",
+            w.get_draft_scroll_y()
+        );
+
+        // Switching hover to the top champion scrolls back up and highlights row 0.
+        if let Event::Draft { live, .. } = &mut draft {
+            live.local_hover = Some("1".into());
+        }
+        board.receive(&w, Message::League(draft));
+        draw();
+        assert_eq!(w.get_selected_row(), 0);
+        assert_eq!(w.get_draft_scroll_y(), 0.0);
     }
 
     #[test]

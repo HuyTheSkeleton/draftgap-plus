@@ -40,7 +40,7 @@ slint::slint! {
 
     export struct Portrait { sheet: image, sx: int, sy: int, w: int, h: int }
     export struct RoleProb { slot: int, label: string }
-    export struct Pick { hint-role: int, slot: int, key: string, name: string, role: string, icon: Portrait, art: image, hovering: bool, pinned: bool, roles: [RoleProb] }
+    export struct Pick { hint-role: int, slot: int, key: string, name: string, role: string, icon: Portrait, art: image, hovering: bool, local-hover: bool, pinned: bool, roles: [RoleProb] }
     export struct Insight { title: string, message: string, direction: int, has-pair: bool, first: Pick, second: Pick, relation: string, headline: string, first-enemy: bool, second-enemy: bool }
     export struct HoverPair { name: string, icon: Portrait, effect: string, pick: Pick }
     export struct HoverHint { title: string, message: string, direction: int, relation: string, pairs: [HoverPair] }
@@ -868,15 +868,21 @@ slint::slint! {
         in property <bool> live;
         in property <bool> selected;
         in property <color> accent;
+        in property <bool> lock-in-visible;
+        in property <bool> lock-in-enabled;
+        in property <bool> lock-in-busy;
         callback choose();
         callback inspect();
         callback remove();
         callback stats();
         callback lock_role(int);
         callback options();
+        callback lock-in();
         property <bool> filled: pick.key != "";
         property <bool> locked: root.pick.pinned && !root.live && root.pick.roles.length == 1;
-        out property <bool> show-actions: root.filled && (area.has-hover || build.hovered || remove-button.hovered || more.hovered);
+        property <bool> show-lock-in: root.live && root.pick.local-hover && root.lock-in-visible;
+        property <bool> lock-hover: root.show-lock-in && (area.has-hover || lock-hit.has-hover);
+        out property <bool> show-actions: root.filled && !root.show-lock-in && (area.has-hover || build.hovered || remove-button.hovered || more.hovered);
         out property <bool> shortcut-active: root.show-actions && !root.pick.hovering;
         min-height: 78px; vertical-stretch: 1; clip: true;
         background: selected ? accent.with-alpha(0.15) : area.has-hover || root.show-actions ? Theme.surface : Theme.primary;
@@ -892,6 +898,9 @@ slint::slint! {
         }
         if root.filled && root.pick.art.width == 0 && root.pick.icon.w > 0 : Avatar {
             x: 8px; y: parent.height - self.height - 6px; width: 40px; height: 40px; icon: root.pick.icon;
+        }
+        if root.show-lock-in : Rectangle {
+            background: root.lock-hover ? #14141455 : #14141438;
         }
         Rectangle { y: 0px; height: 2px; background: root.selected ? root.accent : Theme.border;
             animate background { duration: Theme.feedback; easing: ease-out; }
@@ -927,8 +936,42 @@ slint::slint! {
             text: root.pick.hovering ? "HOVER" : "SET";
             color: root.pick.hovering ? Theme.gold : Theme.text;
         }
+        Rectangle {
+            visible: root.show-lock-in;
+            property <bool> enlarged: root.lock-hover && root.lock-in-enabled;
+            width: self.enlarged ? min(parent.width - 14px, 158px) : min(parent.width - 28px, 134px);
+            height: self.enlarged ? min(parent.height - 16px, 50px) : min(parent.height - 30px, 40px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 5px;
+            border-width: 1px;
+            opacity: root.lock-hover ? 1 : (root.lock-in-enabled ? 0.92 : 0.72);
+            background: !root.lock-in-enabled ? #141414cc : lock-hit.has-hover ? Theme.ally.with-alpha(0.88) : root.lock-hover ? #1a2d4ee6 : #141414cc;
+            border-color: !root.lock-in-enabled ? Theme.border : root.lock-hover ? Theme.ally : Theme.ally.with-alpha(0.7);
+            VerticalLayout { alignment: center; spacing: 0px;
+                Label {
+                    text: root.lock-in-busy ? "LOCKING…" : "LOCK IN";
+                    horizontal-alignment: center;
+                    font-size: parent.width < 130px ? 18px : root.lock-hover && root.lock-in-enabled ? 22px : 19px;
+                    font-weight: 600;
+                    color: root.lock-in-enabled ? Theme.text : Theme.muted;
+                }
+                if !root.lock-in-enabled && !root.lock-in-busy : Label {
+                    text: "Waiting for turn";
+                    horizontal-alignment: center;
+                    font-family: Theme.body;
+                    font-size: 11px;
+                    color: Theme.muted;
+                }
+            }
+            lock-hit := TouchArea {
+                enabled: root.show-lock-in;
+                mouse-cursor: root.lock-in-enabled ? pointer : default;
+                clicked => { if root.lock-in-enabled { root.lock-in(); } }
+            }
+        }
         build := FlatAction {
-            visible: root.filled; opacity: root.show-actions ? 1 : 0;
+            visible: root.filled && !root.show-lock-in; opacity: root.show-actions ? 1 : 0;
             animate opacity { duration: Theme.feedback; easing: ease-out; }
             x: 4px; y: parent.height - 34px; width: 48px; height: 30px;
             caption: "Build"; size: Theme.small; active: true;
@@ -964,6 +1007,9 @@ slint::slint! {
         in property <color> accent;
         in property <int> selected;
         in property <bool> live;
+        in property <bool> lock-in-visible;
+        in property <bool> lock-in-enabled;
+        in property <bool> lock-in-busy;
         callback choose(int);
         callback inspect(Pick);
         callback remove(int);
@@ -971,6 +1017,7 @@ slint::slint! {
         callback lock_role(int, int);
         callback options(int, int);
         callback hover(int, bool);
+        callback lock-in();
         background: Theme.panel;
         VerticalLayout {
             spacing: 0px;
@@ -994,10 +1041,12 @@ slint::slint! {
             for i in 5 : ChampionCard {
                 property <int> scoring-role: root.order[i];
                 pick: root.picks[self.scoring-role]; slot: i; live: root.live; selected: root.selected == i; accent: root.accent;
+                lock-in-visible: root.lock-in-visible; lock-in-enabled: root.lock-in-enabled; lock-in-busy: root.lock-in-busy;
                 choose => { root.choose(i); } inspect => { root.inspect(self.pick); }
                 remove => { root.remove(self.scoring-role); } stats => { root.stats(self.scoring-role); }
                 lock_role(target) => { root.lock_role(self.scoring-role, target); }
                 options => { root.options(self.scoring-role, i); }
+                lock-in => { root.lock-in(); }
                 changed shortcut-active => { root.hover(i, self.shortcut-active); }
             }
         }
@@ -1017,6 +1066,10 @@ slint::slint! {
         init => { Palette.color-scheme = ColorScheme.dark; keys.focus(); }
         forward-focus: keys;
         in-out property <int> selected-row: -1;
+        in-out property <int> scroll-request;
+        in-out property <int> center-scroll-request;
+        out property <length> draft-scroll-y;
+        out property <length> draft-viewport-height;
         property <int> search-request;
         in-out property <bool> shortcuts-open;
         in-out property <bool> faq-open;
@@ -1273,6 +1326,10 @@ slint::slint! {
         in property <string> connection: "Looking for League…";
         in property <string> patch;
         in property <bool> live;
+        in property <bool> can-hover;
+        in property <bool> lock-in-visible;
+        in property <bool> lock-in-enabled;
+        in property <bool> lock-in-busy;
         in property <bool> failed;
         in property <bool> ready;
         in property <string> notice: "Loading current patch and 30-day draft data…";
@@ -1286,6 +1343,8 @@ slint::slint! {
         callback retry();
         callback refresh();
         callback assign(string,int);
+        callback hover-live(string,int);
+        callback lock-in();
         callback remove(bool,int);
         callback reset();
         callback reset-team(bool);
@@ -1327,11 +1386,12 @@ slint::slint! {
                 if root.rows.length > 0 {
                     keys.focus();
                     root.selected-row = root.selected-row < 0 ? 0 : clamp(root.selected-row + (event.text == Key.UpArrow || event.text == "k" ? -1 : 1), 0, root.rows.length - 1);
+                    root.scroll-request += 1;
                 }
             } else if event.text == Key.Return {
                 if !event.repeat && root.rows.length > 0 {
                     keys.focus();
-                    if root.selected-row < 0 || root.selected-row >= root.rows.length { root.selected-row = 0; }
+                    if root.selected-row < 0 || root.selected-row >= root.rows.length { root.selected-row = 0; root.scroll-request += 1; }
                     else if root.live { root.show-preview(root.rows[root.selected-row]); }
                     else { root.assign(root.rows[root.selected-row].key, root.rows[root.selected-row].slot); }
                 }
@@ -1512,12 +1572,14 @@ slint::slint! {
                 Sidebar {
                     width: root.width / 6; heading: "ALLY"; rate: root.ally-rate; winrate: root.ally-winrate; accent: Theme.ally;
                     picks: root.allies; order: root.ally-order; mix: root.ally-mix; live: root.live;
+                    lock-in-visible: root.lock-in-visible; lock-in-enabled: root.lock-in-enabled; lock-in-busy: root.lock-in-busy;
                                         selected: root.selected-enemy ? -1 : root.selected-position;
                     inspect(pick) => {root.inspect(false,pick,false);}
                     choose(i) => { root.select-side(false,i); } remove(i) => { root.remove(false,i); } stats(i) => {root.stats(false,i);}
                     lock_role(slot, target) => { root.lock_role(false, slot, target); }
                     options(role, position) => { root.open-card-menu(false, role, position); }
                     hover(position, entered) => { root.hover-card(false, position, entered); }
+                    lock-in => { root.lock-in(); }
                 }
                 VerticalLayout {
                     horizontal-stretch: 4; padding-left: 15px; padding-right: 15px; spacing: 10px;
@@ -1816,7 +1878,7 @@ slint::slint! {
                                 for title[i] in ["Top", "Jungle", "Mid", "Bottom", "Support"] : Segment {
                                     accessible-label: title; active: root.filter == i;
                                     property <Pick> pick: root.opponent ? root.enemies[i] : root.allies[i];
-                                    available: self.pick.key == "" || (self.pick.hovering && !root.analyze-hovers);
+                                    available: self.pick.key == "" || self.pick.local-hover || (self.pick.hovering && !root.analyze-hovers);
                                     RoleIcon { slot: i; width: 32px; height: 32px; opacity: parent.active || parent.hovered ? 1 : 0.75; }
                                     press => { if self.available || self.active {root.filter = self.active ? -1 : i; root.refresh();} }
                                 }
@@ -1872,8 +1934,26 @@ slint::slint! {
                             if root.failed : Chip { caption: "Retry download"; press => {root.retry();} }
                         }
                         ListView {
-                            property <int> selection: root.selected-row;
-                            changed selection => { if self.selection >= 0 && self.selection < root.rows.length { self.ensure-row-visible(self.selection, ScrollBehavior.instant); } }
+                            property <int> scroll-tick: root.scroll-request;
+                            property <int> center-tick: root.center-scroll-request;
+                            changed scroll-tick => {
+                                if root.selected-row >= 0 && root.selected-row < root.rows.length {
+                                    self.ensure-row-visible(root.selected-row, ScrollBehavior.instant);
+                                    root.draft-scroll-y = self.content-y;
+                                }
+                            }
+                            changed center-tick => {
+                                if root.selected-row >= 0 && root.selected-row < root.rows.length {
+                                    let total = root.rows.length * 68px;
+                                    let max-scroll = max(0px, total - self.visible-height);
+                                    let target = root.selected-row * 68px + 34px - self.visible-height / 2;
+                                    self.content-y = -clamp(target, 0px, max-scroll);
+                                    root.draft-scroll-y = self.content-y;
+                                    root.draft-viewport-height = self.visible-height;
+                                }
+                            }
+                            changed content-y => { root.draft-scroll-y = self.content-y; }
+                            changed visible-height => { root.draft-viewport-height = self.visible-height; }
                             visible: root.rows.length > 0;
                             for row[i] in root.rows : Rectangle {
                                 property <bool> selected: root.selected-row == i;
@@ -1906,12 +1986,20 @@ slint::slint! {
                                         }
                                     }
                                     pointer-event(event) => {
-                                        if event.button == PointerEventButton.right && event.kind == PointerEventKind.down && !root.live {
+                                        if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
                                             root.show-preview(row);
                                         }
                                     }
                                     clicked => {
-                                        if root.live {root.show-preview(row);} else {root.assign(row.key,row.slot);}
+                                        if root.live {
+                                            if root.can-hover && !root.opponent && !row.banned && !row.unavailable {
+                                                root.hover-live(row.key, row.slot);
+                                            } else {
+                                                root.show-preview(row);
+                                            }
+                                        } else {
+                                            root.assign(row.key,row.slot);
+                                        }
                                     }
                                 }
                             }

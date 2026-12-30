@@ -1,10 +1,10 @@
-use reqwest::{blocking::Client, redirect, Certificate, StatusCode};
-use serde::Deserialize;
+use reqwest::{blocking::Client, header::CONTENT_TYPE, redirect, Certificate, StatusCode};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        mpsc, Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -19,6 +19,9 @@ pub struct Live {
     pub cells: [[Option<i64>; 5]; 2],
     pub local: Option<i64>,
     pub next: Option<i64>,
+    pub local_hover: Option<String>,
+    pub local_pick_action: Option<i64>,
+    pub local_picking: bool,
 }
 
 impl Default for Live {
@@ -28,8 +31,23 @@ impl Default for Live {
             cells: [[None; 5]; 2],
             local: None,
             next: None,
+            local_hover: None,
+            local_pick_action: None,
+            local_picking: false,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Hover { action_id: i64, champion_id: i64 },
+    LockIn { action_id: i64, champion_id: i64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionResult {
+    pub command: Command,
+    pub ok: bool,
 }
 
 impl Live {
@@ -69,7 +87,46 @@ pub fn watch(
     send: impl Fn(Event) -> bool + Send + 'static,
     send_pickable: impl Fn(HashSet<String>) -> bool + Send + 'static,
     send_favorites: impl Fn(Vec<(String, usize)>) -> bool + Send + 'static,
-) {
+    send_action: impl Fn(ActionResult) -> bool + Send + 'static,
+) -> mpsc::Sender<Command> {
+    let (cmd_tx, cmd_rx) = mpsc::channel();
+    let active: Arc<Mutex<Option<Connection>>> = Arc::new(Mutex::new(None));
+    let cmd_active = active.clone();
+    let cmd_enabled = enabled.clone();
+    thread::spawn(move || {
+        let Ok(client) = client() else {
+            return;
+        };
+        let mut pending = None;
+        loop {
+            let mut command = match pending.take() {
+                Some(command) => command,
+                None => match cmd_rx.recv() {
+                    Ok(command) => command,
+                    Err(_) => return,
+                },
+            };
+            while matches!(command, Command::Hover { .. }) {
+                match cmd_rx.try_recv() {
+                    Ok(next @ Command::Hover { .. }) => command = next,
+                    Ok(next) => {
+                        pending = Some(next);
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+            let ok = cmd_enabled.load(Ordering::Relaxed)
+                && cmd_active
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.clone())
+                    .is_some_and(|lcu| lcu.execute(&client, &command));
+            if !send_action(ActionResult { command, ok }) {
+                return;
+            }
+        }
+    });
     thread::spawn(move || {
         let Ok(client) = client() else {
             send(Event::Offline);
@@ -92,13 +149,20 @@ pub fn watch(
                 continue;
             }
             if let Some(lcu) = discover() {
-                if !lcu.follow(
+                if let Ok(mut guard) = active.lock() {
+                    *guard = Some(lcu.clone());
+                }
+                let keep_going = lcu.follow(
                     &client,
                     &enabled,
                     &mut publish,
                     &send_pickable,
                     &send_favorites,
-                ) {
+                );
+                if let Ok(mut guard) = active.lock() {
+                    *guard = None;
+                }
+                if !keep_going {
                     return;
                 }
             }
@@ -122,6 +186,7 @@ pub fn watch(
             }
         }
     });
+    cmd_tx
 }
 
 fn client() -> reqwest::Result<Client> {
@@ -135,9 +200,17 @@ fn client() -> reqwest::Result<Client> {
         .build()
 }
 
+#[derive(Clone)]
 struct Connection {
     port: u16,
     token: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActionPatch {
+    champion_id: i64,
+    completed: bool,
 }
 
 impl Connection {
@@ -270,6 +343,45 @@ impl Connection {
             return None;
         }
         parse_grid_favorites(&response.bytes().ok()?)
+    }
+
+    fn execute(&self, client: &Client, command: &Command) -> bool {
+        let (action_id, patch) = match *command {
+            Command::Hover {
+                action_id,
+                champion_id,
+            } => (
+                action_id,
+                ActionPatch {
+                    champion_id,
+                    completed: false,
+                },
+            ),
+            Command::LockIn {
+                action_id,
+                champion_id,
+            } => (
+                action_id,
+                ActionPatch {
+                    champion_id,
+                    completed: true,
+                },
+            ),
+        };
+        let Ok(body) = serde_json::to_vec(&patch) else {
+            return false;
+        };
+        client
+            .patch(format!(
+                "https://127.0.0.1:{}/lol-champ-select/v1/session/actions/{}",
+                self.port, action_id
+            ))
+            .basic_auth("riot", Some(&self.token))
+            .header(CONTENT_TYPE, "application/json")
+            .timeout(Duration::from_secs(2))
+            .body(body)
+            .send()
+            .is_ok_and(|response| response.status().is_success())
     }
 
     fn poll(&self, client: &Client) -> Option<Event> {
@@ -468,9 +580,13 @@ struct Player {
 
 #[derive(Deserialize)]
 struct Action {
+    #[serde(default)]
+    id: Option<i64>,
     #[serde(rename = "type")]
     kind: String,
     completed: bool,
+    #[serde(default, rename = "isInProgress")]
+    is_in_progress: bool,
     #[serde(rename = "championId")]
     champion_id: Option<i64>,
     #[serde(rename = "actorCellId")]
@@ -501,6 +617,7 @@ fn picks(
     players: Vec<Player>,
     order: &mut [usize; 5],
     local_cell: Option<i64>,
+    local_uncompleted: bool,
     unavailable: &mut HashSet<i64>,
 ) -> (crate::draft::Team, crate::draft::Team, [Option<usize>; 5]) {
     // Reserve even unpicked players' roles so later locks don't shift unknowns.
@@ -527,7 +644,13 @@ fn picks(
     }
     let slots = slots.map(|slot| slot.map(|(_, player)| player));
     let assigned = slots.map(|slot| slot?.assigned_position.as_deref().and_then(role));
-    let locks = slots.map(|slot| slot?.champion_id.filter(|id| *id > 0));
+    let locks = slots.map(|slot| {
+        let player = slot?;
+        if local_uncompleted && local_cell.is_some() && player.cell_id == local_cell {
+            return None;
+        }
+        player.champion_id.filter(|id| *id > 0)
+    });
     let hovers = std::array::from_fn(|i| {
         let player = slots[i]?;
         if locks[i].is_some() || (local_cell.is_some() && player.cell_id == local_cell) {
@@ -574,6 +697,37 @@ fn session_event(session: Session) -> Event {
             live.next = action.actor_cell_id;
         }
     }
+    let local = session.local_player_cell_id;
+    let local_action = local.and_then(|cell| {
+        let mut actions = session
+            .actions
+            .iter()
+            .flatten()
+            .filter(|a| a.kind == "pick" && !a.completed && a.actor_cell_id == Some(cell));
+        let first = actions.next()?;
+        if first.is_in_progress {
+            Some(first)
+        } else {
+            actions.find(|a| a.is_in_progress).or(Some(first))
+        }
+    });
+    let local_uncompleted = local_action.is_some();
+    let local_action_champ = local_action.and_then(|a| a.champion_id.filter(|&id| id > 0));
+    if let Some(action) = local_action {
+        live.local_pick_action = action.id;
+        live.local_picking = action.is_in_progress;
+    }
+    let local_player_hover = local.and_then(|cell| {
+        let player = session.my_team.iter().find(|p| p.cell_id == Some(cell))?;
+        let champ = if local_uncompleted {
+            local_action_champ.or_else(|| player.champion_id.filter(|&id| id > 0))
+        } else if player.champion_id.is_some_and(|id| id > 0) {
+            return None;
+        } else {
+            None
+        };
+        champ.or_else(|| player.champion_pick_intent.filter(|&id| id > 0))
+    });
     let mut bans: Vec<_> = session
         .actions
         .into_iter()
@@ -593,16 +747,25 @@ fn session_event(session: Session) -> Event {
         session
             .my_team
             .iter()
+            .filter(|player| !(local_uncompleted && local.is_some() && player.cell_id == local))
             .chain(&session.their_team)
-            .filter_map(|player| player.champion_id),
+            .filter_map(|player| player.champion_id.filter(|&id| id > 0)),
     );
-    let local = session.local_player_cell_id;
-    let (allies, ally_hovers, ours) =
-        picks(session.my_team, &mut live.slots[0], local, &mut unavailable);
+    live.local_hover = local_player_hover
+        .filter(|id| !unavailable.contains(id))
+        .map(|id| id.to_string());
+    let (allies, ally_hovers, ours) = picks(
+        session.my_team,
+        &mut live.slots[0],
+        local,
+        local_uncompleted,
+        &mut unavailable,
+    );
     let (enemies, enemy_hovers, theirs) = picks(
         session.their_team,
         &mut live.slots[1],
         local,
+        false,
         &mut unavailable,
     );
     Event::Draft {
@@ -853,7 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn ignores_local_hover_but_keeps_local_lock() {
+    fn tracks_local_hover_separately_and_keeps_uncompleted_turn_hover_out_of_locks() {
         let event = parse_session(
             br#"{
                 "localPlayerCellId": 0,
@@ -861,26 +1024,77 @@ mod tests {
                     {"cellId": 2, "championPickIntent": 11},
                     {"cellId": 0, "assignedPosition": "middle", "championPickIntent": 10}
                 ],
-                "theirTeam": []
+                "theirTeam": [],
+                "actions": [[
+                    {"id": 7, "type": "ban", "completed": false, "isInProgress": true, "actorCellId": 0, "isAllyAction": true},
+                    {"id": 14, "type": "pick", "completed": false, "isInProgress": false, "actorCellId": 0, "isAllyAction": true}
+                ]]
             }"#,
         );
-        let Some(Event::Draft { hovers, .. }) = event else {
+        let Some(Event::Draft {
+            allies,
+            hovers,
+            live,
+            ..
+        }) = event
+        else {
             panic!("expected draft")
         };
+        assert!(allies.iter().all(Option::is_none));
         assert_eq!(hovers[0], [Some("11".into()), None, None, None, None]);
+        assert_eq!(live.local_hover.as_deref(), Some("10"));
+        assert_eq!(live.local_pick_action, Some(14));
+        assert!(!live.local_picking);
 
-        let event = parse_session(
+        let active_hover = parse_session(
+            br#"{
+                "localPlayerCellId": 0,
+                "myTeam": [{"cellId": 0, "assignedPosition": "middle", "championId": 103, "championPickIntent": 0}],
+                "theirTeam": [],
+                "actions": [[
+                    {"id": 14, "type": "pick", "completed": false, "isInProgress": true, "actorCellId": 0, "isAllyAction": true, "championId": 103}
+                ]]
+            }"#,
+        );
+        let Some(Event::Draft {
+            allies,
+            hovers,
+            live,
+            ..
+        }) = active_hover
+        else {
+            panic!("expected draft")
+        };
+        assert!(allies.iter().all(Option::is_none));
+        assert!(hovers.iter().flatten().all(Option::is_none));
+        assert_eq!(live.local_hover.as_deref(), Some("103"));
+        assert_eq!(live.local_pick_action, Some(14));
+        assert!(live.local_picking);
+
+        let locked = parse_session(
             br#"{
                 "localPlayerCellId": 0,
                 "myTeam": [{"cellId": 0, "championId": 12, "championPickIntent": 11}],
-                "theirTeam": []
+                "theirTeam": [],
+                "actions": [[
+                    {"id": 14, "type": "pick", "completed": true, "isInProgress": false, "actorCellId": 0, "isAllyAction": true, "championId": 12}
+                ]]
             }"#,
         );
-        let Some(Event::Draft { allies, hovers, .. }) = event else {
+        let Some(Event::Draft {
+            allies,
+            hovers,
+            live,
+            ..
+        }) = locked
+        else {
             panic!("expected draft")
         };
         assert_eq!(allies[0].as_deref(), Some("12"));
         assert!(hovers.iter().flatten().all(Option::is_none));
+        assert_eq!(live.local_hover, None);
+        assert_eq!(live.local_pick_action, None);
+        assert!(!live.local_picking);
     }
 
     #[test]

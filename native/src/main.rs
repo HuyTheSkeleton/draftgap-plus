@@ -6145,9 +6145,26 @@ mod tests {
         adapter.set_size(PhysicalSize::new(1600, 900).into());
         let board = Rc::new(RefCell::new(Board::default()));
         setup_reports(&w, &board);
+        let dataset = || {
+            draft::Dataset::parse(
+                br#"{"version":"16.1","championData":{
+            "1":{"id":"Annie","name":"Annie","statsByRole":{"2":{"games":75000,"wins":37500}}},
+            "2":{"id":"Ahri","name":"Ahri","statsByRole":{"2":{"games":75000,"wins":37500}}},
+            "3":{"id":"Zed","name":"Zed","statsByRole":{"2":{"games":75000,"wins":37500}}},
+            "4":{"id":"Lux","name":"Lux","statsByRole":{"2":{"games":75000,"wins":37500}}},
+            "5":{"id":"Orianna","name":"Orianna","statsByRole":{"2":{"games":75000,"wins":37500}}}
+        }}"#,
+            )
+            .unwrap()
+        };
+        let data = Data {
+            current: dataset(),
+            history: dataset(),
+            cached: false,
+        };
         board
             .borrow_mut()
-            .receive(&w, Message::Loaded(Ok(fixture_data())));
+            .receive(&w, Message::Loaded(Ok(data)));
         let render = || {
             platform::update_timers_and_animations();
             let sz = adapter.size.get();

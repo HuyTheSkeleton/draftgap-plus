@@ -1,23 +1,23 @@
-# DraftGap+ (Windows)
+# OxideDraft (Windows)
 
 The standalone Rust/Slint app supports manual drafts and read-only Windows League champion select (locked picks, bans and optional hover analysis). It defaults to medium risk and a 7,500 weekly game threshold. Windows x64 builds support signed updates with explicit consent.
 
 ## Optional one-match diagnostic (Windows)
 
-Exit any existing native instance first (including the tray), then run `target\release\draftgap-native.exe --record-draft` from `native/` in PowerShell. A second launch only restores the first instance. Normal launches do not record. The flag adds no League requests and never changes League settings or draft actions.
+Exit any existing native instance first (including the tray), then run `target\release\oxidedraft.exe --record-draft` from `native/` in PowerShell. A second launch only restores the first instance. Normal launches do not record. The flag adds no League requests and never changes League settings or draft actions.
 
-Look in `%LOCALAPPDATA%\DraftGapPlus\diagnostics\draft-*.log`. Each run creates a new local file with elapsed seconds, connection phases, aggregate lock/ban/hover and displayed row counts, and flags for local lock, order changes, redistributed picks, manual view and automatic minimization. Redistribution is a hint, not proof of a trade. `app_minimized` reflects the app's auto-minimize flag, not an independent measurement of window visibility. The log excludes player and champion identifiers, credentials, raw sessions and screenshots. Recording ends on the first lobby or draft after an observed game, after two hours, or on exit. Logs stay local until deleted; remove the file after reviewing it.
+Look in `%LOCALAPPDATA%\OxideDraft\diagnostics\draft-*.log`. Each run creates a new local file with elapsed seconds, connection phases, aggregate lock/ban/hover and displayed row counts, and flags for local lock, order changes, redistributed picks, manual view and automatic minimization. Redistribution is a hint, not proof of a trade. `app_minimized` reflects the app's auto-minimize flag, not an independent measurement of window visibility. The log excludes player and champion identifiers, credentials, raw sessions and screenshots. Recording ends on the first lobby or draft after an observed game, after two hours, or on exit. Logs stay local until deleted; remove the file after reviewing it.
 
 ## Windows desktop
 
-Launching the native app again restores the existing window in your Windows session. Minimize sends it to the notification area; click the DG icon to restore it, or right-click for **Show DraftGap+** and **Exit**. If the tray icon cannot be created, minimize keeps the normal taskbar behavior. The window's **X** button exits the app rather than leaving it running.
+Launching the native app again restores the existing window in your Windows session. Minimize sends it to the notification area; click the tray icon to restore it, or right-click for **Show OxideDraft** and **Exit**. If the tray icon cannot be created, minimize keeps the normal taskbar behavior. The window's **X** button exits the app rather than leaving it running.
 
-On exit the app saves the normal window bounds and maximized state in `%LOCALAPPDATA%\DraftGapPlus\window.json`. Delete that file while the app is closed to reset the window placement.
+On exit the app saves the normal window bounds and maximized state in `%LOCALAPPDATA%\OxideDraft\window.json`. Delete that file while the app is closed to reset the window placement.
 
 Two optional switches in **Settings** are off by default:
 
-- **Minimize in game** minimizes the window when a match starts. DraftGap+ restores it when League reconnects to the lobby or a new draft, but only if the app minimized it. Manually restoring it during the game cancels that automatic restore. Launching the app during a match leaves it visible.
-- **Start with Windows** registers this executable for your Windows account at sign-in. It uses a separate `DraftGapPlusNative` entry. Turn it off before moving or deleting a portable copy, then enable it from the new location if desired.
+- **Minimize in game** minimizes the window when a match starts. OxideDraft restores it when League reconnects to the lobby or a new draft, but only if the app minimized it. Manually restoring it during the game cancels that automatic restore. Launching the app during a match leaves it visible.
+- **Start with Windows** registers this executable for your Windows account at sign-in. It uses a separate `OxideDraft` entry. Turn it off before moving or deleting a portable copy, then enable it from the new location if desired.
 
 ## Settings and favorites
 
@@ -31,9 +31,9 @@ Star an ally recommendation or press **Ctrl+D** on a highlighted row to toggle a
 
 **League client integration** can be turned off in Settings to stop all League discovery and session requests. While off, the header shows **Disabled** and the manual board stays usable. **Import favorites** appears in Settings when the League client reports favorite positions on its champion grid; it adds those champion-role pairs to your favorites.
 
-Scoring, favorites, hover analysis, banned/unavailable placement, advanced winrates, League client integration, and stats site preferences save automatically to `%LOCALAPPDATA%\DraftGapPlus\settings.json`, separate from the dataset cache. If the file cannot be read, the app uses defaults without overwriting it. Move the damaged file aside and restart to save again.
+Scoring, favorites, hover analysis, banned/unavailable placement, advanced winrates, League client integration, and stats site preferences save automatically to `%LOCALAPPDATA%\OxideDraft\settings.json`, separate from the dataset cache. If the file cannot be read, the app uses defaults without overwriting it. Move the damaged file aside and restart to save again.
 
-The app downloads the public v5 patch and 30-day datasets from bucket.draftgap.com and portrait sheets and on-demand champion splash images from Riot Data Dragon. Art requests include the champion ID, not League credentials or summoner names. Files are cached in `%LOCALAPPDATA%\DraftGapPlus\native-v5`. Cached datasets are refreshed on launch after one hour, with fallback to saved copies if a refresh fails. League discovery checks for the client process every five seconds while offline, using PowerShell and CIM to connect. Session requests go only to the local client.
+The app downloads the public v5 patch and 30-day datasets from bucket.draftgap.com and portrait sheets and on-demand champion splash images from Riot Data Dragon. Art requests include the champion ID, not League credentials or summoner names. Files are cached in `%LOCALAPPDATA%\OxideDraft\native-v5`. Cached datasets are refreshed on launch after one hour, with fallback to saved copies if a refresh fails. League discovery checks for the client process every five seconds while offline, using PowerShell and CIM to connect. Session requests go only to the local client.
 
 Live sync subscribes to champion-select session events over a read-only local WebSocket. After five quiet seconds in the lobby or two in champion select, it checks the current session over HTTPS. If the stream disconnects or misses a change, the app falls back to HTTPS polling (every second in the lobby, every 500 ms in select). It retries the subscription in the lobby after a 30-second cooldown.
 
@@ -48,7 +48,7 @@ cargo test --manifest-path native/Cargo.toml --locked --all-targets
 cargo run --manifest-path native/Cargo.toml --locked --release
 ```
 
-The first build downloads dependencies from crates.io. The release executable is `native/target/release/draftgap-native.exe`. The native app has no Node or pnpm build dependency; its fonts, tray icon and role assets are under `native/`.
+The first build downloads dependencies from crates.io. The release executable is `native/target/release/oxidedraft.exe`. The native app has no Node or pnpm build dependency; its fonts, tray icon and role assets are under `native/`.
 
 ## Role corrections and champion analysis
 
@@ -78,7 +78,7 @@ With League running, enter champion select. Other players’ eligible intents ap
 
 Select an empty `PICK` card to filter by role. Click a locked champion or its role icon to inspect the pick and change its role locally. Hover a card to reveal Build and, in manual drafts only, × to remove. Grayscale artwork and a HOVER label distinguish tentative picks. Portraits stand in for missing splash art.
 
-The header gear opens Settings. Use the three-dot menu to select the build site, open the FAQ, contact the author, visit LeagueOfItems or Donate, or view keyboard shortcuts (`F1`). `Esc` dismisses the menu. The update date refers to the current patch dataset, not the application.
+The header gear opens Settings. Use the three-dot menu to select the build site, open the FAQ, visit LeagueOfItems, view keyboard shortcuts (`F1`), or check for updates. `Esc` dismisses the menu. The update date refers to the current patch dataset, not the application.
 
 Slint embeds Oswald and Open Sans from `native/assets/fonts/` at build time. Neither font needs to be installed on Windows. Include `native/FONT-LICENSE.txt` with distributed executables. The tray icon is embedded from `native/assets/icons/32x32.png`; see `native/assets/README.md` for provenance.
 
@@ -87,11 +87,11 @@ Slint embeds Oswald and Open Sans from `native/assets/fonts/` at build time. Nei
 From `native/`, put v5 `current-patch.json` and `30-days.json` in `target/`. Optional `champion.json`, sprite sheets and `<champion id>.jpg` splash files go alongside them. Use the same assets for each comparison. No League connection is required.
 
 ```sh
-DRAFTGAP_VISUAL_DIR=target/visual/review-01 cargo test --locked --offline --release --bin draftgap-native visual_baseline -- --ignored --nocapture
-cargo test --locked --offline --release --bin draftgap-native search_refresh -- --ignored --nocapture
+OXIDEDRAFT_VISUAL_DIR=target/visual/review-01 cargo test --locked --offline --release --bin oxidedraft visual_baseline -- --ignored --nocapture
+cargo test --locked --offline --release --bin oxidedraft search_refresh -- --ignored --nocapture
 ```
 
-Use `sh` and a fresh `DRAFTGAP_VISUAL_DIR` for each run. The first test writes `<width>x<height>/*.png` at 1× scale and refuses to overwrite existing captures. Include scrolled sorts, base-off and post-game views, the 35+ minute breakdown and full champion report in the review. Compare empty, Mid search, Ahri, Ahri vs Zed, options, analysis, settings, full draft (Garen/Lee Sin/Ahri/Ashe/Thresh vs Darius/Vi/Zed/Jinx/Leona), synthetic live hover and unavailable states. Missing optional art is not a rendering regression.
+Use `sh` and a fresh `OXIDEDRAFT_VISUAL_DIR` for each run. The first test writes `<width>x<height>/*.png` at 1× scale and refuses to overwrite existing captures. Include scrolled sorts, base-off and post-game views, the 35+ minute breakdown and full champion report in the review. Compare empty, Mid search, Ahri, Ahri vs Zed, options, analysis, settings, full draft (Garen/Lee Sin/Ahri/Ashe/Thresh vs Darius/Vi/Zed/Jinx/Leona), synthetic live hover and unavailable states. Missing optional art is not a rendering regression.
 
 Run each benchmark separately on an idle machine. Redraw times measure seven forced full software frames after warmup at 1220×790, excluding PNG encoding. Search measures seven batches of 120 model refreshes, not displayed frames. Neither measures desktop launch time, idle CPU, RAM or actual Windows DPI behavior.
 
@@ -99,10 +99,10 @@ Run each benchmark separately on an idle machine. Redraw times measure seven for
 
 Configured builds check in the background at startup at most once every six hours. **⋯ → Check for updates** bypasses the startup throttle. The check contacts GitHub, not League. No draft or settings data is sent. **Later** dismisses the offer. **Update and restart** downloads and verifies the package. Cancel during download to withdraw consent. Offers are hidden in observed champion select and games. Close League before updating: installation also requires a clear process snapshot, even with integration off. If deferred, check again after closing League.
 
-Stable discovery uses `https://github.com/HuyTheSkeleton/draftgap-plus/releases/latest/download/native-windows-x86_64.json` (GitHub's published, non-prerelease Latest). Only newer stable MSI-compatible `X.Y.Z` versions qualify. The app constructs `releases/download/native-vX.Y.Z/DraftGapPlus-X.Y.Z-windows-x86_64.msi` on that repository. No URL is accepted in release metadata. HTTPS checks use a 16 KiB manifest limit and a 128 MiB MSI limit. Without a pinned key the app makes no update requests.
+Stable discovery uses `https://github.com/HuyTheSkeleton/oxidedraft/releases/latest/download/native-windows-x86_64.json` (GitHub's published, non-prerelease Latest). Only newer stable MSI-compatible `X.Y.Z` versions qualify. The app constructs `releases/download/native-vX.Y.Z/OxideDraft-X.Y.Z-windows-x86_64.msi` on that repository. No URL is accepted in release metadata. HTTPS checks use a 16 KiB manifest limit and a 128 MiB MSI limit. Without a pinned key the app makes no update requests.
 
-`src/updates.rs` authenticates metadata before offering and verifies the exact MSI before staging and again before handoff. A randomly named directory under `%LOCALAPPDATA%\DraftGapPlus` holds the temporary MSI. After normal UI/tray shutdown and settings flush, an embedded Windows PowerShell helper takes a read lock, checks the verified digest, waits for process exit, rechecks League and runs Windows Installer without forcing a reboot. Only exit 0 relaunches the installed app. If cancelled, reopen from Start; if a reboot is required, restart Windows first. On failure retry or repair with the previous trusted installer. The MSI transaction handles rollback. Do not uninstall first.
+`src/updates.rs` authenticates metadata before offering and verifies the exact MSI before staging and again before handoff. A randomly named directory under `%LOCALAPPDATA%\OxideDraft` holds the temporary MSI. After normal UI/tray shutdown and settings flush, an embedded Windows PowerShell helper takes a read lock, checks the verified digest, waits for process exit, rechecks League and runs Windows Installer without forcing a reboot. Only exit 0 relaunches the installed app. If cancelled, reopen from Start; if a reboot is required, restart Windows first. On failure retry or repair with the previous trusted installer. The MSI transaction handles rollback. Do not uninstall first.
 
 See [Windows MSI packaging and private upgrade rehearsal](packaging/README.md) for key provisioning and a two-build test. The packaging workflow does not publish releases.
 
-The JSON manifest uses `channel` (`native-windows-x86_64`), `version` (SemVer), `sha256` and `signature` (both standard padded Base64). Sign the UTF-8 bytes of `draftgap-update-v1\n{channel}\n{version}\n{sha256}` with LF separators and no trailing newline. Only strictly newer versions qualify; build metadata does not affect precedence.
+The JSON manifest uses `channel` (`native-windows-x86_64`), `version` (SemVer), `sha256` and `signature` (both standard padded Base64). Sign the UTF-8 bytes of `oxidedraft-update-v1\n{channel}\n{version}\n{sha256}` with LF separators and no trailing newline. Only strictly newer versions qualify; build metadata does not affect precedence.

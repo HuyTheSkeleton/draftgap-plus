@@ -1,8 +1,12 @@
+# Dependencies & build caches
 node_modules/
+.turbo/
+
+# Environment
 .env
-.turbo
+
+# Local notes & plans
 AGENTS.md
+plan.md
 /apps/native/HANDOFF.md
 /apps/native/HISTORY.md
-/apps/*/dist/
-/apps/*/*/target/

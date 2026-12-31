@@ -57,10 +57,10 @@ def authenticode(path):
 def package(version):
     output = OUTPUT / version
     output.mkdir(parents=True, exist_ok=False)
-    msi = output / f"DraftGapPlus-{version}-windows-x86_64.msi"
+    msi = output / f"OxideDraft-{version}-windows-x86_64.msi"
     with tempfile.TemporaryDirectory(dir=OUTPUT.resolve()) as tmp:
         stage = Path(tmp)
-        exe = stage / "draftgap-native.exe"
+        exe = stage / "oxidedraft.exe"
         shutil.copyfile(Path("target") / TARGET / "release" / exe.name, exe)
         authenticode(exe)
         # A single PNG-backed ICO entry, using the same artwork as the tray.
@@ -71,7 +71,7 @@ def package(version):
         ):
             raise ValueError("Expected 32x32 PNG")
         header = struct.pack("<HHHBBBBHHII", 0, 1, 1, 32, 32, 0, 0, 1, 32, len(png), 22)
-        (stage / "DraftGap.ico").write_bytes(header + png)
+        (stage / "OxideDraft.ico").write_bytes(header + png)
         subprocess.run(
             [
                 "wix",

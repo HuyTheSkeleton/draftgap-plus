@@ -1,4 +1,4 @@
-# DraftGap+ architecture
+# OxideDraft architecture
 
 ## Windows application
 

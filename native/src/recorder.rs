@@ -108,7 +108,7 @@ pub fn start() -> Option<(Recorder, JoinHandle<()>)> {
             fs::create_dir_all(&dir)?;
             let name = format!("draft-{}.log", chrono::Utc::now().timestamp_millis());
             let mut log = File::create_new(dir.join(name))?;
-            writeln!(log, "DraftGap+ aggregate transitions (elapsed seconds)")?;
+            writeln!(log, "OxideDraft aggregate transitions (elapsed seconds)")?;
             let mut in_game = false;
             while let Ok(sample) = rx.recv_timeout(LIMIT.saturating_sub(start.elapsed())) {
                 let Sample {
@@ -137,7 +137,7 @@ pub fn start() -> Option<(Recorder, JoinHandle<()>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use draftgap_native::league::Live;
+    use oxidedraft::league::Live;
 
     #[test]
     fn reports_counts_and_changes_without_champion_or_cell_ids() {

@@ -29,7 +29,7 @@ jobs:
             'assets/fonts/OpenSans-VariableFont_wdth,wght.ttf',
             'assets/icons/32x32.png',
             'FONT-LICENSE.txt',
-            'target/release/draftgap-native.exe'
+            'target/release/oxidedraft.exe'
           )
           $missing = @($required | Where-Object { -not (Test-Path -LiteralPath $_) })
           if ($missing.Count -gt 0) {

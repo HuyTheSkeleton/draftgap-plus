@@ -12,7 +12,7 @@ mod ui;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod updater;
 use data::Data;
-use draftgap_native::{
+use oxidedraft::{
     draft::{self, Team},
     league::{self, Event},
     stats::{build_url, ROLES, SITES},
@@ -3081,10 +3081,10 @@ mod tests {
         w.on_install_update(move || install.borrow_mut().push("install"));
         let click = |x, y| click_at(&w, &screen, x, y);
         click(958., 30.);
-        click(860., 523.);
+        click(860., 443.);
         assert_eq!(*actions.borrow(), ["check"]);
         w.set_update_status(
-            "DraftGap+ 1.0.0-dev.2 available. Close League before updating.".into(),
+            "OxideDraft 1.0.0-dev.2 available. Close League before updating.".into(),
         );
         w.set_update_offered(true);
         click(925., 82.);
@@ -5196,10 +5196,10 @@ mod tests {
         w.set_show_advanced_winrates(board.prefs.show_advanced_winrates);
         w.show().unwrap();
         screen.set_size(PhysicalSize::new(1220, 790));
-        let output = std::env::var_os("DRAFTGAP_VISUAL_DIR")
+        let output = std::env::var_os("OXIDEDRAFT_VISUAL_DIR")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| "target/visual/current".into());
-        let review = std::env::var_os("DRAFTGAP_UI_REVIEW");
+        let review = std::env::var_os("OXIDEDRAFT_UI_REVIEW");
         let capture = |name: &str| {
             let analysis_only = review.as_deref() == Some(std::ffi::OsStr::new("analysis"));
             if analysis_only

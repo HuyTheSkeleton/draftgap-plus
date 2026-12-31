@@ -1,7 +1,7 @@
 # Run with both apps closed. Only close the windows launched here.
 param([Parameter(Mandatory)][string[]]$Executables, [int]$Seconds = 15)
 $ErrorActionPreference = 'Stop'
-Add-Type -Namespace DraftGap -Name Window -MemberDefinition @'
+Add-Type -Namespace OxideDraft -Name Window -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 public static extern bool ShowWindowAsync(System.IntPtr window, int command);
 [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -27,10 +27,10 @@ foreach ($exe in $Executables) {
         if (!$window.ToInt64()) { throw "No window for $exe" }
         foreach ($state in 'Idle','Minimized') {
             if ($state -eq 'Minimized') {
-                [void][DraftGap.Window]::ShowWindowAsync($window, 6)
+                [void][OxideDraft.Window]::ShowWindowAsync($window, 6)
                 Start-Sleep 3
             }
-            if ([DraftGap.Window]::IsIconic($window) -ne ($state -eq 'Minimized')) { throw 'Unexpected window state' }
+            if ([OxideDraft.Window]::IsIconic($window) -ne ($state -eq 'Minimized')) { throw 'Unexpected window state' }
             $ids = @(Get-TreeIds $app.Id)
             $start = (Get-Process -Id $ids | Measure-Object CPU -Sum).Sum
             $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -49,8 +49,8 @@ foreach ($exe in $Executables) {
     } finally {
         if (!$app.HasExited) {
             # A minimized tray window is hidden, so CloseMainWindow may not find it.
-            if ($window -and [DraftGap.Window]::IsIconic($window)) {
-                [void][DraftGap.Window]::ShowWindowAsync($window, 9)
+            if ($window -and [OxideDraft.Window]::IsIconic($window)) {
+                [void][OxideDraft.Window]::ShowWindowAsync($window, 9)
                 Start-Sleep -Milliseconds 300
             }
             $app.Refresh()

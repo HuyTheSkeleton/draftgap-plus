@@ -82,7 +82,7 @@ fn verify_manifest(
     {
         return Err(InvalidManifest);
     }
-    let message = format!("draftgap-update-v1\n{channel}\n{version}\n{sha256}");
+    let message = format!("oxidedraft-update-v1\n{channel}\n{version}\n{sha256}");
     let signature = STANDARD.decode(signature).map_err(|_| InvalidSignature)?;
     signature::UnparsedPublicKey::new(&signature::ED25519, trusted_key)
         .verify(message.as_bytes(), &signature)
@@ -106,7 +106,7 @@ mod tests {
     fn signed(channel: &str) -> (Value, [u8; 32]) {
         let key = Ed25519KeyPair::from_seed_unchecked(&[42; 32]).unwrap();
         let sha256 = STANDARD.encode(digest::digest(&digest::SHA256, ARTIFACT));
-        let payload = ["draftgap-update-v1", channel, "1.10.0", &sha256].join("\n");
+        let payload = ["oxidedraft-update-v1", channel, "1.10.0", &sha256].join("\n");
         let manifest = json!({
             "channel": channel,
             "version": "1.10.0",

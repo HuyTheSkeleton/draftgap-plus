@@ -1,11 +1,11 @@
-# DraftGap+
+# OxideDraft
 
-![DraftGap+ icon](native/assets/icons/32x32.png)
+![OxideDraft icon](native/assets/icons/32x32.png)
 
-DraftGap+ helps you choose a champion in League of Legends. As picks and bans come in, see who fits your team and who counters the enemy lineup.
+OxideDraft helps you choose a champion in League of Legends. As picks and bans come in, see who fits your team and who counters the enemy lineup.
 
-Based on the original [DraftGap](https://github.com/vigovlugt/draftgap) by vigovlugt.<br>
-DraftGap+ is an unofficial personal fork, not affiliated with the original developers.
+Based on the original [DraftGap](https://github.com/vigovlugt/draftgap) by Vigo Vlugt (MIT License).<br>
+OxideDraft is an independent open-source fork, not affiliated with the original developers.
 
 ## Features
 
@@ -13,7 +13,7 @@ DraftGap+ is an unofficial personal fork, not affiliated with the original devel
 - **Winrate Delta** — A green `+` or red `-` shows how much a pick could raise or lower your team’s estimated win chance.
 - **Hover Insights** — Hover over a champion to see matchups and synergies with the champions already picked.
 - **Draft Analysis** — Compare team matchups, strong duos, scaling, and each team’s mix of physical, magic, and true damage.
-- **Live League Client Sync** — DraftGap+ reads your lobby, picks, and bans. It never controls the client or locks in a pick for you.
+- **Live League Client Sync** — OxideDraft reads your lobby, picks, and bans. It never controls the client or locks in a pick for you.
 - **Favorites and builds** — Save your favorite champions and open builds in one click. You can also use the Windows tray icon and turn on auto-minimize for games.
 
 ## Fast & Lightweight
@@ -42,9 +42,9 @@ Windows preview `1.0.0-dev.1` vs. the older `v4.6.0` app.
 
 ## Download & Upgrading
 
-[**Download DraftGap+ v1.0.0 for Windows (64-bit MSI)**](https://github.com/HuyTheSkeleton/draftgap-plus/releases/download/native-v1.0.0/DraftGapPlus-1.0.0-windows-x86_64.msi)
+[**Download OxideDraft for Windows (64-bit MSI)**](https://github.com/HuyTheSkeleton/oxidedraft/releases/latest)
 
-Run the MSI as your Windows user. Launch **DraftGap+** from Start. To check for updates, use the three-dot menu.
+Run the MSI as your Windows user. Launch **OxideDraft** from Start. To check for updates, use the three-dot menu.
 
 <details>
 <summary>Keyboard shortcuts</summary>
@@ -67,10 +67,9 @@ Run the MSI as your Windows user. Launch **DraftGap+** from Start. To check for 
 
 ## Links & Credits
 
-- [Original DraftGap](https://github.com/vigovlugt/draftgap)
+- [Original DraftGap](https://github.com/vigovlugt/draftgap) by Vigo Vlugt ([MIT License](LICENSE))
 - [LeagueOfItems](https://leagueofitems.com)
-- [Donate to the original creator](https://www.buymeacoffee.com/vigovlugt)
-- [Contact](mailto:vigovlugt+draftgap@gmail.com)
+- [Report an Issue](https://github.com/HuyTheSkeleton/oxidedraft/issues)
 
 <details>
 <summary>For Developers</summary>
@@ -122,4 +121,4 @@ These releases cover the older app, not the new Windows version.
 
 ## Riot Games Legal Disclaimer
 
-_DraftGap+ isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing League of Legends. League of Legends and Riot Games are trademarks or registered trademarks of Riot Games, Inc. League of Legends © Riot Games, Inc._
+_OxideDraft isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing League of Legends. League of Legends and Riot Games are trademarks or registered trademarks of Riot Games, Inc. League of Legends © Riot Games, Inc._

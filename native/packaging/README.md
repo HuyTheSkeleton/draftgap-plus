@@ -17,7 +17,7 @@ cargo build --locked --release --target x86_64-pc-windows-msvc
 Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
 cargo build --locked --example sign_msi
 python packaging/package.py --build
-./target/debug/examples/sign_msi.exe dry-run target/installer/1.0.0
+./target/debug/examples/sign_msi.exe dry-run target/installer/1.1.0
 ```
 
 Install the global tool once; ensure `%USERPROFILE%\.dotnet\tools` is on PATH. The versioned output directory must not exist before packaging. Move that directory aside before repeating a build, including after failures. Never modify the MSI after signing. The example uses the existing app verifier, not a second protocol. The manifest signature binds the exact final MSI through its SHA-256, not a separate `.sig` file. `SHA256SUMS.txt` is for manual comparisons. The test key is generated in memory and discarded; dry-run manifests are not production updates.
@@ -48,7 +48,7 @@ Back up the seed securely and set the `native-signing` secret and variable as de
 ```powershell
 $test = node -e "const k=require('node:crypto').generateKeyPairSync('ed25519').privateKey.export({format:'jwk'});console.log(JSON.stringify([k.x,k.d].map(v=>Buffer.from(v,'base64url').toString('base64'))))" | ConvertFrom-Json
 $env:NATIVE_ED25519_PUBLIC_KEY = $test[0]
-$env:DRAFTGAP_REHEARSAL_DIR = Join-Path $PWD 'target\installer\1.0.0-dev.2'
+$env:OXIDEDRAFT_REHEARSAL_DIR = Join-Path $PWD 'target\installer\1.0.0-dev.2'
 $env:DOTNET_ROLL_FORWARD = 'Major'
 function Build-TestMsi {
     $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
@@ -63,7 +63,7 @@ Build-TestMsi
 ```
 
 2. Install the dev.1 MSI from `target/installer/1.0.0-dev.1`. Launch from Start, save a favorite and preferences, then exit including the tray. The dev.2 feed is still missing: drafting should work and a manual check should report failure.
-3. **Only in the disposable copy**, change `1.0.0-dev.1` to `1.0.0-dev.2` in `Cargo.toml` and the `draftgap-native` package entry in `Cargo.lock`. In the same session build dev.2 and sign the final MSI with the matching test seed. Stop on any error. Do not use `dry-run` signing: it discards its own unrelated key.
+3. **Only in the disposable copy**, change `1.0.0-dev.1` to `1.0.0-dev.2` in `Cargo.toml` and the `oxidedraft` package entry in `Cargo.lock`. In the same session build dev.2 and sign the final MSI with the matching test seed. Stop on any error. Do not use `dry-run` signing: it discards its own unrelated key.
 
 ```powershell
 Build-TestMsi
@@ -71,7 +71,7 @@ cargo build --locked --example sign_msi
 if ($LASTEXITCODE) { throw 'Signer build failed' }
 try {
     $env:NATIVE_ED25519_SEED = $test[1]
-    ./target/debug/examples/sign_msi.exe release $env:DRAFTGAP_REHEARSAL_DIR
+    ./target/debug/examples/sign_msi.exe release $env:OXIDEDRAFT_REHEARSAL_DIR
     if ($LASTEXITCODE) { throw 'Signing failed' }
 } finally { Remove-Item Env:NATIVE_ED25519_SEED; Remove-Variable test }
 ```

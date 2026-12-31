@@ -1,6 +1,6 @@
 //! Offline packaging tool. The release public key is pinned at compile time, not read from assets.
 use base64::{engine::general_purpose::STANDARD, Engine};
-use draftgap_native::updates;
+use oxidedraft::updates;
 use ring::{
     digest,
     rand::SystemRandom,
@@ -32,7 +32,7 @@ fn main() {
     let mode = args.next().expect("expected dry-run or release");
     let directory = args.next().expect("expected output directory");
     let dir = Path::new(&directory);
-    let name = format!("DraftGapPlus-{VERSION}-windows-x86_64.msi");
+    let name = format!("OxideDraft-{VERSION}-windows-x86_64.msi");
     let artifact = fs::read(dir.join(&name)).expect("missing final MSI");
     assert!(!artifact.is_empty());
     let (key, trusted): (_, [u8; 32]) = match mode.as_str() {
@@ -69,7 +69,7 @@ fn main() {
     };
     let hash = digest::digest(&digest::SHA256, &artifact);
     let sha256 = STANDARD.encode(hash);
-    let message = format!("draftgap-update-v1\n{CHANNEL}\n{VERSION}\n{sha256}");
+    let message = format!("oxidedraft-update-v1\n{CHANNEL}\n{VERSION}\n{sha256}");
     let manifest = serde_json::json!({
         "channel": CHANNEL, "version": VERSION, "sha256": sha256,
         "signature": STANDARD.encode(key.sign(message.as_bytes()).as_ref()),

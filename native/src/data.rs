@@ -1,4 +1,4 @@
-use draftgap_native::draft::Dataset;
+use oxidedraft::draft::Dataset;
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::{
@@ -19,13 +19,13 @@ fn cache() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("DraftGapPlus")
+        .join("OxideDraft")
         .join("native-v5")
 }
 
 fn client() -> Result<Client, String> {
     Client::builder()
-        .user_agent("DraftGapPlus/Native")
+        .user_agent("OxideDraft/Native")
         .https_only(true)
         .timeout(Duration::from_secs(60))
         .build()

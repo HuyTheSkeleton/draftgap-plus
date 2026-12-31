@@ -1,4 +1,4 @@
-use draftgap_native::{draft::Scoring, stats::SITES};
+use oxidedraft::{draft::Scoring, stats::SITES};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -66,7 +66,7 @@ impl Default for Settings {
 pub fn path() -> Option<PathBuf> {
     Some(
         PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-            .join("DraftGapPlus")
+            .join("OxideDraft")
             .join("settings.json"),
     )
 }
@@ -137,7 +137,7 @@ mod tests {
     #[test]
     fn closing_writer_persists_last_snapshot() {
         let path =
-            std::env::temp_dir().join(format!("draftgap-writer-{}.json", std::process::id()));
+            std::env::temp_dir().join(format!("oxidedraft-writer-{}.json", std::process::id()));
         let (tx, worker) = save_worker(path.clone(), |saved| assert!(saved));
         let mut prefs = Settings::default();
         tx.send(prefs.clone()).unwrap();
@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn saves_role_specific_pool_and_preferences() {
         let path = std::env::temp_dir().join(format!(
-            "draftgap-settings-test-{}.json",
+            "oxidedraft-settings-test-{}.json",
             std::process::id()
         ));
         let mut prefs = Settings {

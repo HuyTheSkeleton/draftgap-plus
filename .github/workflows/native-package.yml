@@ -69,7 +69,7 @@ jobs:
           name: native-windows-x86_64
           if-no-files-found: error
           path: |
-            native/target/installer/${{ steps.metadata.outputs.version }}/DraftGapPlus-${{ steps.metadata.outputs.version }}-windows-x86_64.msi
+            native/target/installer/${{ steps.metadata.outputs.version }}/OxideDraft-${{ steps.metadata.outputs.version }}-windows-x86_64.msi
             native/target/installer/${{ steps.metadata.outputs.version }}/native-windows-x86_64.json
             native/target/installer/${{ steps.metadata.outputs.version }}/SHA256SUMS.txt
             native/target/installer/${{ steps.metadata.outputs.version }}/INSTALL.md
@@ -98,5 +98,5 @@ jobs:
           sha256sum --check SHA256SUMS.txt
 
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --latest=false \
-            --title "DraftGap+ $VERSION" --notes-file INSTALL.md \
-            "DraftGapPlus-$VERSION-windows-x86_64.msi" native-windows-x86_64.json SHA256SUMS.txt INSTALL.md
+            --title "OxideDraft $VERSION" --notes-file INSTALL.md \
+            "OxideDraft-$VERSION-windows-x86_64.msi" native-windows-x86_64.json SHA256SUMS.txt INSTALL.md

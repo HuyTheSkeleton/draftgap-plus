@@ -1,23 +1,23 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="DraftGap+" Manufacturer="DraftGap+" Language="1033"
+  <Package Name="OxideDraft" Manufacturer="OxideDraft" Language="1033"
            Version="$(var.MsiVersion)" Scope="perUser"
-           UpgradeCode="B554BB31-3E47-4795-ADAD-D06BE04B0351">
+           UpgradeCode="A8346FC9-5DD3-4BCE-9AF7-C85EC1B7FF97">
     <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
-                  DowngradeErrorMessage="A newer version of DraftGap+ is already installed." />
+                  DowngradeErrorMessage="A newer version of OxideDraft is already installed." />
     <MediaTemplate EmbedCab="yes" />
-    <Icon Id="DraftGap.ico" SourceFile="$(var.Stage)\DraftGap.ico" />
-    <Property Id="ARPPRODUCTICON" Value="DraftGap.ico" />
+    <Icon Id="OxideDraft.ico" SourceFile="$(var.Stage)\OxideDraft.ico" />
+    <Property Id="ARPPRODUCTICON" Value="OxideDraft.ico" />
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
-        <Directory Id="InstallDir" Name="DraftGapPlusNative">
-          <Component Id="Application" Guid="39951D40-F132-4014-9E24-226EA1BFF788">
-            <File Id="AppExe" Source="$(var.Stage)\draftgap-native.exe" />
+        <Directory Id="InstallDir" Name="OxideDraft">
+          <Component Id="Application" Guid="1A9FEF01-E30C-47A8-8879-66D81AEC053D">
+            <File Id="AppExe" Source="$(var.Stage)\oxidedraft.exe" />
             <File Source="FONT-LICENSE.txt" />
-            <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="DraftGap+"
-                      Target="[#AppExe]" WorkingDirectory="InstallDir" Icon="DraftGap.ico" />
+            <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="OxideDraft"
+                      Target="[#AppExe]" WorkingDirectory="InstallDir" Icon="OxideDraft.ico" />
             <RemoveFolder Id="InstallDir" On="uninstall" />
             <RemoveFolder Id="ProgramsDir" On="uninstall" />
-            <RegistryValue Root="HKCU" Key="Software\DraftGapPlusNative\Installer"
+            <RegistryValue Root="HKCU" Key="Software\OxideDraft\Installer"
                            Name="Version" Type="string" Value="[ProductVersion]" KeyPath="yes" />
           </Component>
         </Directory>

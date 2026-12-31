@@ -1,6 +1,6 @@
 use crate::ui::DraftWindow;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use draftgap_native::{league, updates};
+use oxidedraft::{league, updates};
 use reqwest::{blocking::Client, redirect::Policy};
 use semver::Version;
 use slint::ComponentHandle;
@@ -16,7 +16,7 @@ use std::{
 };
 use tempfile::TempDir;
 
-const RELEASES: &str = "https://github.com/HuyTheSkeleton/draftgap-plus/releases";
+const RELEASES: &str = "https://github.com/HuyTheSkeleton/oxidedraft/releases";
 const MANIFEST: &str = "native-windows-x86_64.json";
 const MAX_MSI: u64 = 128 * 1024 * 1024;
 const NETWORK: &str = "Update download failed. Check your connection and try again later.";
@@ -36,7 +36,7 @@ struct Feed {
 
 impl Feed {
     fn configured() -> Result<Self> {
-        let (key, local) = match option_env!("DRAFTGAP_REHEARSAL_DIR") {
+        let (key, local) = match option_env!("OXIDEDRAFT_REHEARSAL_DIR") {
             Some(dir) if installed().pre.starts_with("dev.") && Path::new(dir).is_absolute() => (
                 option_env!("NATIVE_ED25519_PUBLIC_KEY").unwrap_or_default(),
                 Some(PathBuf::from(dir)),
@@ -126,7 +126,7 @@ fn asset(version: Option<&Version>) -> (String, String, u64) {
             16384,
         ),
         Some(v) => {
-            let name = format!("DraftGapPlus-{v}-windows-x86_64.msi");
+            let name = format!("OxideDraft-{v}-windows-x86_64.msi");
             let url = format!("{RELEASES}/download/native-v{v}/{name}");
             (name, url, MAX_MSI)
         }
@@ -223,7 +223,7 @@ impl Staged {
 
     pub fn finish(self) {
         if let Err(reason) = self.handoff(launch_installer) {
-            let text: Vec<_> = format!("{reason} Reopen DraftGap+ from Start.\0")
+            let text: Vec<_> = format!("{reason} Reopen OxideDraft from Start.\0")
                 .encode_utf16()
                 .collect();
             // SAFETY: both strings are NUL terminated and live through the call.
@@ -231,7 +231,7 @@ impl Staged {
                 windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
                     std::ptr::null_mut(),
                     text.as_ptr(),
-                    windows_sys::w!("DraftGap+"),
+                    windows_sys::w!("OxideDraft"),
                     0x10,
                 );
             }
@@ -261,12 +261,12 @@ fn launch_installer(path: &Path, hash: &str) -> Result<()> {
         .args(["-NoProfile", "-NonInteractive", "-EncodedCommand"])
         .arg(STANDARD.encode(script))
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
-        .env("DG_PARENT", std::process::id().to_string())
-        .env("DG_MSI", path)
-        .env("DG_HASH", hash)
+        .env("OXIDE_PARENT", std::process::id().to_string())
+        .env("OXIDE_MSI", path)
+        .env("OXIDE_HASH", hash)
         .env(
-            "DG_APP",
-            local_app_data()?.join(r"Programs\DraftGapPlusNative\draftgap-native.exe"),
+            "OXIDE_APP",
+            local_app_data()?.join(r"Programs\OxideDraft\oxidedraft.exe"),
         )
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -300,7 +300,7 @@ fn startup_due(root: &Path) -> bool {
 }
 
 fn directory() -> Result<PathBuf> {
-    let root = local_app_data()?.join("DraftGapPlus");
+    let root = local_app_data()?.join("OxideDraft");
     fs::create_dir_all(&root).map_err(|_| DISK)?;
     Ok(root)
 }
@@ -341,7 +341,7 @@ fn check(app: &DraftWindow, automatic: bool, ready: mpsc::Sender<Staged>) {
                 Ok(Some(offer)) if clear || !app.get_disable_lcu() => {
                     app.set_update_status(
                         format!(
-                            "DraftGap+ {} available. Close League before updating.",
+                            "OxideDraft {} available. Close League before updating.",
                             offer.version
                         )
                         .into(),
@@ -450,7 +450,7 @@ mod tests {
         assert!(eligible(&v, false));
         assert_eq!(
             asset(Some(&v)).1,
-            format!("{RELEASES}/download/native-v2.3.4/DraftGapPlus-2.3.4-windows-x86_64.msi")
+            format!("{RELEASES}/download/native-v2.3.4/OxideDraft-2.3.4-windows-x86_64.msi")
         );
         for v in ["2.3.4-dev.2", "2.3.4-rc.1", "2.3.4+build", "256.0.0"] {
             assert!(!eligible(&Version::parse(v).unwrap(), false));
@@ -463,7 +463,7 @@ mod tests {
         let v = Version::parse("255.255.654-dev.98").unwrap();
         let bytes = b"signed test MSI";
         let hash = STANDARD.encode(digest::digest(&digest::SHA256, bytes));
-        let payload = format!("draftgap-update-v1\nnative-windows-x86_64\n{v}\n{hash}");
+        let payload = format!("oxidedraft-update-v1\nnative-windows-x86_64\n{v}\n{hash}");
         let json = json!({"channel": "native-windows-x86_64", "version": v, "sha256": hash,
             "signature": STANDARD.encode(key.sign(payload.as_bytes()).as_ref())});
         fs::write(root.join(MANIFEST), json.to_string()).unwrap();

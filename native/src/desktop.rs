@@ -1,5 +1,5 @@
 use crate::{settings, DraftWindow};
-use draftgap_native::league::Event;
+use oxidedraft::league::Event;
 use serde::{Deserialize, Serialize};
 use slint::{
     winit_030::{
@@ -38,7 +38,7 @@ use windows_sys::Win32::{
 // The per-session auto-reset event doubles as a startup lock and a request to
 // restore the first instance. Signals sent before the UI starts are retained.
 pub fn acquire() -> io::Result<Option<OwnedHandle>> {
-    let name = windows_sys::w!("Local\\DraftGapPlus.Native.Activate");
+    let name = windows_sys::w!("Local\\OxideDraft.Activate");
     // SAFETY: the name is NUL-terminated; the successful handle is owned once.
     unsafe {
         let raw = CreateEventW(std::ptr::null(), 0, 0, name);
@@ -154,7 +154,7 @@ pub fn sync_game(app: &DraftWindow, previous: Option<&Event>, event: &Event) {
 
 #[test]
 fn match_window_respects_user_actions() {
-    use draftgap_native::league::Live;
+    use oxidedraft::league::Live;
     use Event::{Draft, InGame, Lobby, Offline};
     let draft = |local_picking, action_id, locked: bool| Draft {
         allies: [locked.then(|| "103".into()), None, None, None, None],
@@ -268,11 +268,11 @@ fn tray(app: &DraftWindow) -> Option<TrayIcon> {
         .ok()?
         .into_rgba8();
     let icon = tray_icon::Icon::from_rgba(pixels.into_raw(), 32, 32).ok()?;
-    let show = MenuItem::new("Show DraftGap+", true, None);
+    let show = MenuItem::new("Show OxideDraft", true, None);
     let quit = MenuItem::new("Exit", true, None);
     let menu = Menu::with_items(&[&show, &quit]).ok()?;
     let tray = TrayIconBuilder::new()
-        .with_tooltip("DraftGap+")
+        .with_tooltip("OxideDraft")
         .with_icon(icon)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
@@ -509,7 +509,7 @@ mod placement_tests {
 fn startup(enabled: Option<bool>) -> Result<bool, Box<dyn std::error::Error>> {
     use windows_registry::CURRENT_USER;
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const NAME: &str = "DraftGapPlusNative";
+    const NAME: &str = "OxideDraft";
     let exe = std::env::current_exe()?;
     let command = format!("\"{}\"", exe.to_str().ok_or("Invalid executable path")?);
     match enabled {

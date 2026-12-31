@@ -14,4 +14,4 @@ In a separate checkout of `bb7426c8`, run `pnpm install --frozen-lockfile` at it
 
 The local Milestone A captures live under `target/visual/milestone-a/` (ignored; archive before cleaning). Use `slint-settled/1220x790/` and `tauri/` for the matched reference. The Tauri v4.6.0 source still labels itself v4.5.0. The offline Tauri host and Slint software renderer do not test live League or Windows DPI behavior.
 
-For a new Slint run, set `DRAFTGAP_VISUAL_DIR` to a fresh directory and run `cargo test --locked --release --bin draftgap-native visual_baseline -- --ignored --test-threads=1`. Use the same local portrait atlas and splash files (Ahri, Zed, Thresh). The test advances a virtual clock so the sidebar count-up settles before capture. Never point it at a preserved baseline.
+For a new Slint run, set `OXIDEDRAFT_VISUAL_DIR` to a fresh directory and run `cargo test --locked --release --bin oxidedraft visual_baseline -- --ignored --test-threads=1`. Use the same local portrait atlas and splash files (Ahri, Zed, Thresh). The test advances a virtual clock so the sidebar count-up settles before capture. Never point it at a preserved baseline.

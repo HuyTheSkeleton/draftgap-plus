@@ -1091,7 +1091,7 @@ slint::slint! {
         public function focus-search() { root.search-request += 1; }
         public function focus-draft() { keys.focus(); }
         property <int> menu-index;
-        property <int> menu-count: root.sites.length + (root.windows-desktop ? 6 : 5);
+        property <int> menu-count: root.sites.length + (root.windows-desktop ? 4 : 3);
         in-out property <string> update-status;
         in-out property <bool> update-offered;
         in property <bool> update-blocked: true;
@@ -1111,10 +1111,8 @@ slint::slint! {
             root.options-open = false;
             if index < root.sites.length { root.site-index = index; root.save-settings(); }
             else if index == root.sites.length { root.faq-open = true; keys.focus(); }
-            else if index == root.sites.length + 1 { root.open-link("mailto:vigovlugt+draftgap@gmail.com"); }
-            else if index == root.sites.length + 2 { root.open-link("https://leagueofitems.com"); }
-            else if index == root.sites.length + 3 { root.open-link("https://www.buymeacoffee.com/vigovlugt"); }
-            else if index == root.sites.length + 4 { root.shortcuts-open = true; keys.focus(); }
+            else if index == root.sites.length + 1 { root.open-link("https://leagueofitems.com"); }
+            else if index == root.sites.length + 2 { root.shortcuts-open = true; keys.focus(); }
             else { root.check-update(); }
         }
         function close-settings() {
@@ -1128,7 +1126,7 @@ slint::slint! {
             if previous >= 0 && previous < root.rows.length && root.rows[previous].key == key && root.rows[previous].slot == slot { root.selected-row = previous; }
             if root.restore-search && !root.analysis { root.search-request += 1; }
         }
-        title: "DraftGap+  •  Draft"; background: Theme.background;
+        title: "OxideDraft  •  Draft"; background: Theme.background;
                 default-font-family: Theme.display;
                 default-font-size: Theme.normal;
         preferred-width: 1220px; preferred-height: 790px; min-width: 980px; min-height: 635px;
@@ -1520,7 +1518,7 @@ slint::slint! {
                 Rectangle { y: parent.height - 2px; height: 2px; background: Theme.border; }
                 HorizontalLayout {
                     padding-left: 8px; padding-right: 6px; padding-bottom: 2px; spacing: 8px;
-                    Label { text: "DRAFTGAP+"; font-weight: 700; font-size: 48px; letter-spacing: 1px; width: 238px; }
+                    Label { text: "OXIDEDRAFT"; font-weight: 700; font-size: 48px; letter-spacing: 1px; width: 268px; }
                     VerticalLayout { width: 112px; padding-top: 23px;
                         Label { text: root.app-version; color: #858585; font-size: Theme.heading; }
                     }
@@ -2325,7 +2323,7 @@ slint::slint! {
         if root.options-open : Rectangle {
             TouchArea { clicked => { root.options-open = false; } }
             Rectangle {
-                x: parent.width - self.width - 8px; y: 56px; width: 248px; height: root.windows-desktop ? 496px : 456px;
+                x: parent.width - self.width - 8px; y: 56px; width: 248px; height: root.windows-desktop ? 416px : 376px;
                 background: Theme.primary; border-width: 1px; border-color: Theme.border; border-radius: 5px;
                 TouchArea {}
                 VerticalLayout {
@@ -2340,21 +2338,15 @@ slint::slint! {
                     FlatAction { caption: "FAQ";
                         background: self.hovered || root.menu-index == root.sites.length ? Theme.surface : transparent;
                         press => { root.choose-option(root.sites.length); } }
-                    FlatAction { caption: "Contact";
+                    FlatAction { caption: "LeagueOfItems";
                         background: self.hovered || root.menu-index == root.sites.length + 1 ? Theme.surface : transparent;
                         press => { root.choose-option(root.sites.length + 1); } }
-                    FlatAction { caption: "LeagueOfItems";
+                    FlatAction { caption: "Keyboard shortcuts · F1";
                         background: self.hovered || root.menu-index == root.sites.length + 2 ? Theme.surface : transparent;
                         press => { root.choose-option(root.sites.length + 2); } }
-                    FlatAction { caption: "Donate";
+                    if root.windows-desktop : FlatAction { caption: "Check for updates";
                         background: self.hovered || root.menu-index == root.sites.length + 3 ? Theme.surface : transparent;
                         press => { root.choose-option(root.sites.length + 3); } }
-                    FlatAction { caption: "Keyboard shortcuts · F1";
-                        background: self.hovered || root.menu-index == root.sites.length + 4 ? Theme.surface : transparent;
-                        press => { root.choose-option(root.sites.length + 4); } }
-                    if root.windows-desktop : FlatAction { caption: "Check for updates";
-                        background: self.hovered || root.menu-index == root.sites.length + 5 ? Theme.surface : transparent;
-                        press => { root.choose-option(root.sites.length + 5); } }
                 }
             }
         }
@@ -2362,10 +2354,11 @@ slint::slint! {
             background: #00000099;
             TouchArea { clicked => { root.shortcuts-open = false; } }
             Rectangle {
-                width: 540px; height: 456px; background: Theme.primary; border-radius: 10px;
+                width: 540px; height: min(root.height - 40px, shortcuts-body.preferred-height);
+                background: Theme.primary; border-radius: 10px;
                 border-width: 1px; border-color: Theme.border;
                 TouchArea {}
-                VerticalLayout {
+                shortcuts-body := VerticalLayout {
                     padding: 22px; spacing: 8px;
                     HorizontalLayout {
                         Label { text: "KEYBOARD SHORTCUTS"; font-size: Theme.heading; font-weight: 700; }
@@ -2385,7 +2378,8 @@ slint::slint! {
                         {key: "Ctrl+Shift+R", action: "Reset manual draft"},
                         {key: "Esc", action: "Clear search or go back"}
                     ] : HorizontalLayout {
-                        Label { width: 148px; color: Theme.ally; font-weight: 600; text: item.key; }
+                        spacing: 12px;
+                        Label { width: 152px; color: Theme.ally; font-weight: 600; text: item.key; }
                         Label { text: item.action; }
                     }
                 }
@@ -2408,17 +2402,17 @@ slint::slint! {
                         vertical-stretch: 1;
                         VerticalLayout {
                             spacing: 8px;
-                            Label { text: "WHAT IS DRAFTGAP?"; font-weight: 700; color: Theme.secondary; }
-                            Label { text: "DraftGap is a tool to help you pick the best champion for each situation. In the table, you can see all possible champions to pick, and their winrates when picked in this teamcomp."; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; }
+                            Label { text: "WHAT IS OXIDEDRAFT?"; font-weight: 700; color: Theme.secondary; }
+                            Label { text: "OxideDraft is a tool to help you pick the best champion for each situation, based on the open-source DraftGap project by Vigo Vlugt. In the table, you can see all possible champions to pick, and their winrates when picked in this teamcomp."; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; }
                             Label { text: "HOW DOES THIS WORK?"; font-weight: 700; color: Theme.secondary; }
-                            Label { text: "DraftGap analyzes base champion winrates, duos within each team, and every matchup between the two teams. It calculates the winrate of each team comp after picking a possible champion and shows this in the table."; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; }
-                            Label { text: "DOES DRAFTGAP HAVE ANY SHORTCOMINGS?"; font-weight: 700; color: Theme.secondary; }
-                            Label { text: "DraftGap is not perfect. Team comp identity (engage, poke) and damage composition are not used in the calculation, though damage shares are shown above each team winrate. The tool relies on data rather than opinions."; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; }
+                            Label { text: "OxideDraft analyzes base champion winrates, duos within each team, and every matchup between the two teams. It calculates the winrate of each team comp after picking a possible champion and shows this in the table."; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; }
+                            Label { text: "DOES OXIDEDRAFT HAVE ANY SHORTCOMINGS?"; font-weight: 700; color: Theme.secondary; }
+                            Label { text: "OxideDraft is not perfect. Team comp identity (engage, poke) and damage composition are not used in the calculation, though damage shares are shown above each team winrate. The tool relies on data rather than opinions."; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; }
                             Label { text: "WHERE IS THE DATA FROM?"; font-weight: 700; color: Theme.secondary; }
                             Label { text: "The data are current Plat+ Lolalytics solo/duo winrates from all regions of the last 30 days. The data is updated every 24 hours."; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; }
                             Label { text: "HOW DOES THE RISK LEVEL WORK?"; font-weight: 700; color: Theme.secondary; }
                             Label { text: "The risk level controls how much to trust small sample sizes. Higher risk recommends duos and matchups with small samples, which can be inaccurate but may reveal strong niche options."; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; }
-                            Label { text: "Questions, feedback, bug reports or feature requests: vigovlugt+draftgap@gmail.com"; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; color: Theme.muted; }
+                            Label { text: "Questions, feedback, bug reports or feature requests: https://github.com/HuyTheSkeleton/oxidedraft/issues"; font-family: Theme.body; font-size: Theme.small; wrap: word-wrap; color: Theme.muted; }
                         }
                     }
                 }

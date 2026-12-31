@@ -1,4 +1,4 @@
-use draftgap_native::draft::{Dataset, Scoring, Team};
+use oxidedraft::draft::{Dataset, Scoring, Team};
 use ring::digest::{digest, SHA256};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -57,7 +57,7 @@ fn compare(patch: &Dataset, days: &Dataset, cases: Vec<Case>) {
                 for (slot, rating) in case.team.iter().zip(bucket.ratings) {
                     assert_eq!(slot.is_some(), rating.is_some(), "{name} scaling role");
                 }
-                draftgap_native::draft::rating_to_winrate(bucket.ratings.iter().flatten().sum())
+                oxidedraft::draft::rating_to_winrate(bucket.ratings.iter().flatten().sum())
             });
             check(
                 &format!("{name} scaling components"),

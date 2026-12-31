@@ -1,4 +1,5 @@
-# OxideDraft
+# OxideDraft (formerly DraftGap+)
+
 
 ![OxideDraft icon](native/assets/icons/32x32.png)
 

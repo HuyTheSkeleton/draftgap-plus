@@ -204,6 +204,17 @@ fn role_labels(slot: usize, probabilities: Option<&[(usize, f64)]>) -> Vec<ui::R
 fn percent(rate: f64) -> SharedString {
     format!("{:.2}%", 100. * rate).into()
 }
+fn format_games(games: f64) -> String {
+    let digits = format!("{:.0}", games.max(0.0));
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
 fn draft_rate(rate: f64) -> SharedString {
     format!("{:.2}", 100. * rate).into()
 }
@@ -752,17 +763,29 @@ impl Board {
                     .analyze(&data.current, &data.history, team, enemy, |row| {
                         let rating = draft::winrate_to_rating(row.rate);
                         if row.games > 0.0 {
-                            let pair = match row.factor {
-                                draft::Factor::Duo(3, 4) => Some((
-                                    if side == 0 {
-                                        "Ally bot duo"
-                                    } else {
-                                        "Enemy bot duo"
-                                    },
-                                    3,
-                                    4,
-                                    true,
-                                )),
+                            match row.factor {
+                                draft::Factor::Duo(3, 4) => {
+                                    if let Some(direction) =
+                                        draft::pair_direction(row.rate, if side == 0 { 1 } else { -1 })
+                                    {
+                                        let label = if side == 0 { "Ally" } else { "Enemy" };
+                                        let strength =
+                                            if row.rate >= 0.51 { "strong" } else { "weak" };
+                                        pairs.push((
+                                            (row.rate - 0.5).abs(),
+                                            ui::Insight {
+                                                title: format!("{label} bot duo").into(),
+                                                message: format!(
+                                                    "{label} bot lane has {strength} synergy ({:.1}%)",
+                                                    row.rate * 100.0
+                                                )
+                                                .into(),
+                                                direction,
+                                                ..Default::default()
+                                            },
+                                        ));
+                                    }
+                                }
                                 draft::Factor::Matchup(a, b)
                                     if side == 0 && a == b && matches!(a, 0 | 2) =>
                                 {
@@ -770,38 +793,33 @@ impl Board {
                                     if row.rate < 0.47 {
                                         losing.push(label);
                                     }
-                                    Some((label, a, b, false))
+                                    if let Some(direction) = draft::pair_direction(row.rate, 1) {
+                                        let first = self.pick(team[a].as_deref(), a);
+                                        let second = self.pick(enemy[b].as_deref(), b);
+                                        let rate = percent(row.rate);
+                                        pairs.push((
+                                            (row.rate - 0.5).abs(),
+                                            ui::Insight {
+                                                title: label.into(),
+                                                message: format!(
+                                                    "{} holds a {rate} winrate against {}",
+                                                    first.name, second.name
+                                                )
+                                                .into(),
+                                                direction,
+                                                first,
+                                                second,
+                                                first_enemy: false,
+                                                second_enemy: true,
+                                                has_pair: true,
+                                                relation: "vs".into(),
+                                                headline: format!("holds a {rate} winrate against")
+                                                    .into(),
+                                            },
+                                        ));
+                                    }
                                 }
-                                _ => None,
-                            };
-                            if let Some((title, a, b, duo)) = pair {
-                                if let Some(direction) =
-                                    draft::pair_direction(row.rate, if side == 0 { 1 } else { -1 })
-                                {
-                                    pairs.push((
-                                        (row.rate - 0.5).abs(),
-                                        ui::Insight {
-                                            title: title.into(),
-                                            direction,
-                                            first: self.pick(team[a].as_deref(), a),
-                                            second: self.pick(
-                                                (if duo { team } else { enemy })[b].as_deref(),
-                                                b,
-                                            ),
-                                            first_enemy: side == 1,
-                                            second_enemy: !duo || side == 1,
-                                            has_pair: true,
-                                            relation: if duo { "+" } else { "vs" }.into(),
-                                            headline: format!(
-                                                "{} ({})",
-                                                percent(row.rate),
-                                                delta(row.rate)
-                                            )
-                                            .into(),
-                                            ..Default::default()
-                                        },
-                                    ));
-                                }
+                                _ => {}
                             }
                         }
                         match row.factor {
@@ -1073,7 +1091,6 @@ impl Board {
             )
         };
         w.set_ally_summary(cards(&summaries[0]));
-        w.set_enemy_summary(cards(&summaries[1]));
         let ally = &summaries[0].0;
         let enemy_summary = &summaries[1].0;
         let overall = ally.overall;
@@ -1088,7 +1105,7 @@ impl Board {
                 2,
                 "Critical draft",
                 format!(
-                    "Estimated ally winrate {} is at or below 42%",
+                    "Estimated ally winrate {}",
                     percent(overall)
                 ),
             )
@@ -1096,14 +1113,14 @@ impl Board {
             (
                 2,
                 "Critical draft",
-                "Top and mid are both below 47% adjusted".into(),
+                "Top and mid are both below 47%".into(),
             )
         } else if let Some(lane) = losing.first() {
             (
                 1,
                 "Solo lane risk",
                 format!(
-                    "{lane} below 47% adjusted · Ally estimate {}",
+                    "{lane} below 47%· Ally estimate {}",
                     percent(overall)
                 ),
             )
@@ -1261,7 +1278,10 @@ impl Board {
         lines
             .sort_by(|(ar, a), (br, b)| b.relation.cmp(&a.relation).then_with(|| br.total_cmp(ar)));
         let games = data.current.champion_games(&pick.key, role);
-        let insights = self.hover_hints(games, summary.champions, &lines);
+        let hint_list = self.hover_hint_list(games, summary.champions, &lines);
+        let (insights_good, insights_bad): (Vec<_>, Vec<_>) =
+            hint_list.iter().cloned().partition(|h| h.direction >= 0);
+        let insights = model(hint_list);
         let sampled = |relation: &str| {
             lines
                 .iter()
@@ -1308,6 +1328,8 @@ impl Board {
         }
         ui::Report {
             insights,
+            insights_good: model(insights_good),
+            insights_bad: model(insights_bad),
             highlights: model(highlights),
             lines: model(lines.into_iter().map(|(_, line)| line).collect()),
             metrics: model(metrics),
@@ -1320,12 +1342,12 @@ impl Board {
     fn hints(&self, enemy: bool, row: &Row) -> ModelRc<ui::HoverHint> {
         self.report(enemy, &row.pick, enemy, &row.pick).insights
     }
-    fn hover_hints(
+    fn hover_hint_list(
         &self,
         games: f64,
         base: f64,
         lines: &[(f64, Detail)],
-    ) -> ModelRc<ui::HoverHint> {
+    ) -> Vec<ui::HoverHint> {
         let mut hints = vec![];
         let mut add = |title: &str, message: String, direction| {
             hints.push(ui::HoverHint {
@@ -1335,19 +1357,23 @@ impl Board {
                 ..Default::default()
             })
         };
-        if games > 0.0 && !self.prefs.scoring.ignore_champion_winrates {
-            let label = if base >= 0.51 {
-                "Strong overall"
-            } else if base <= 0.49 {
-                "Weak overall"
-            } else {
-                "Average overall"
-            };
-            add(
-                label,
-                format!("{:.1}%", base * 100.),
-                if base >= 0.5 { 1 } else { -1 },
-            );
+        if games > 0.0 {
+            if games >= 50_000.0 {
+                add("Popular pick", format!("{} games", format_games(games)), 1);
+            } else if games < 10_000.0 {
+                add(
+                    "Unpopular pick",
+                    format!("{} games", format_games(games)),
+                    -1,
+                );
+            }
+            if !self.prefs.scoring.ignore_champion_winrates {
+                if base >= 0.51 {
+                    add("Strong overall", format!("{:.1}% winrate", base * 100.), 1);
+                } else if base <= 0.49 {
+                    add("Weak overall", format!("{:.1}% winrate", base * 100.), -1);
+                }
+            }
         }
         for (relation, strong, weak) in [
             ("+", "Strong with", "Weak with"),
@@ -1383,7 +1409,7 @@ impl Board {
                         name: line.second.name.clone(),
                         icon: line.second.icon.clone(),
                         pick: line.second.clone(),
-                        effect: format!("{:+.1} pp", (rate - 0.5) * 100.).into(),
+                        effect: format!("{:+.1}%", (rate - 0.5) * 100.).into(),
                     })
                     .collect();
                 hints.push(ui::HoverHint {
@@ -1396,7 +1422,16 @@ impl Board {
             }
         }
         hints.sort_by_key(|h| -h.direction);
-        model(hints)
+        hints
+    }
+    #[cfg(test)]
+    fn hover_hints(
+        &self,
+        games: f64,
+        base: f64,
+        lines: &[(f64, Detail)],
+    ) -> ModelRc<ui::HoverHint> {
+        model(self.hover_hint_list(games, base, lines))
     }
     fn interaction(&self, pair: Option<draft::Interaction>, team: &Team) -> ui::PairMark {
         let Some(pair) = pair else {
@@ -4257,10 +4292,11 @@ mod tests {
         let report = board.report(false, &trial, false, &trial);
         assert_eq!(report.base.kind, "Base");
         assert!(report.base.has_observed);
-        assert!(report
-            .insights
-            .iter()
-            .all(|hint| !hint.message.contains("games")));
+        let popular = report.insights.row_data(0).unwrap();
+        assert_eq!(popular.title, "Popular pick");
+        assert_eq!(popular.message, "75,000 games");
+        assert_eq!(report.insights_good.row_count(), 2);
+        assert_eq!(report.insights_bad.row_count(), 0);
         let pair = report
             .insights
             .iter()
@@ -4314,8 +4350,9 @@ mod tests {
         let actual = board.report(false, &trial, false, &Pick::default());
         assert!(actual.base.title.is_empty());
         assert_eq!(actual.metrics.row_count(), 3);
-        assert_eq!(actual.insights.row_count(), 1);
-        assert_eq!(actual.insights.row_data(0).unwrap().relation, "vs");
+        assert_eq!(actual.insights.row_count(), 2);
+        assert_eq!(actual.insights.row_data(0).unwrap().title, "Popular pick");
+        assert_eq!(actual.insights.row_data(1).unwrap().relation, "vs");
         assert_eq!(actual.lines.row_data(0).unwrap().reading.adjusted, "58.00%");
         assert!(actual
             .lines
@@ -4384,31 +4421,38 @@ mod tests {
     fn hover_numbers_use_compact_precision_without_rounding_thresholds() {
         let mut board = Board::default();
         let hints = board.hover_hints(75_000., 0.5098, &[]);
-        let strength = hints.row_data(0).unwrap();
-        assert_eq!(strength.title, "Average overall");
-        assert_eq!(strength.message, "51.0%");
-        assert_eq!(metric("Base strength", 0.5098, true).rate, "50.98%");
-        for (rate, label) in [
-            (0.509999999, "Average overall"),
-            (0.490000001, "Average overall"),
-            (0.51, "Strong overall"),
-            (0.49, "Weak overall"),
-        ] {
-            assert_eq!(
-                board
-                    .hover_hints(25_000., rate, &[])
-                    .row_data(0)
-                    .unwrap()
-                    .title,
-                label
-            );
-        }
-        assert_eq!(board.hover_hints(0., 0.5, &[]).row_count(), 0);
+        let popular = hints.row_data(0).unwrap();
+        assert_eq!(popular.title, "Popular pick");
+        assert_eq!(popular.message, "75,000 games");
         assert_eq!(hints.row_count(), 1);
-        board.prefs.scoring.ignore_champion_winrates = true;
-        for games in [999., 10_000., 25_000., 75_000., 1_234_567.] {
-            assert_eq!(board.hover_hints(games, 0.52, &[]).row_count(), 0);
+        assert_eq!(metric("Base strength", 0.5098, true).rate, "50.98%");
+        for rate in [0.509999999, 0.490000001] {
+            assert_eq!(board.hover_hints(25_000., rate, &[]).row_count(), 0);
         }
+        for (rate, label, msg) in [
+            (0.51, "Strong overall", "51.0% winrate"),
+            (0.49, "Weak overall", "49.0% winrate"),
+        ] {
+            let hint = board.hover_hints(25_000., rate, &[]).row_data(0).unwrap();
+            assert_eq!(hint.title, label);
+            assert_eq!(hint.message, msg);
+        }
+        let low = board.hover_hints(999., 0.5, &[]).row_data(0).unwrap();
+        assert_eq!(low.title, "Unpopular pick");
+        assert_eq!(low.message, "999 games");
+        assert_eq!(low.direction, -1);
+        assert_eq!(board.hover_hints(0., 0.5, &[]).row_count(), 0);
+        board.prefs.scoring.ignore_champion_winrates = true;
+        assert_eq!(board.hover_hints(10_000., 0.52, &[]).row_count(), 0);
+        assert_eq!(board.hover_hints(25_000., 0.52, &[]).row_count(), 0);
+        assert_eq!(
+            board
+                .hover_hints(1_234_567., 0.52, &[])
+                .row_data(0)
+                .unwrap()
+                .message,
+            "1,234,567 games"
+        );
     }
 
     #[test]
@@ -4454,18 +4498,88 @@ mod tests {
         assert_eq!(ally.name, "Miss Fortune");
         assert_eq!(strong.relation, "+");
         assert_eq!(ally.pick.key, "Miss Fortune");
-        assert_eq!(ally.effect, "+1.0 pp");
+        assert_eq!(ally.effect, "+1.0%");
         let weak = hints.row_data(1).unwrap();
         assert_eq!(weak.title, "Weak against");
         let pairs: Vec<_> = weak.pairs.iter().collect();
         assert_eq!(pairs.len(), 3);
         assert_eq!(pairs[0].name, "Leona");
         assert_eq!(weak.relation, "vs");
-        assert_eq!(pairs[0].effect, "-4.0 pp");
+        assert_eq!(pairs[0].effect, "-4.0%");
         assert_eq!(pairs[1].name, "Vi");
         assert_eq!(pairs[1].icon.w, 48);
         assert_eq!(pairs[2].name, "Lee Sin");
         assert_eq!(pairs[2].icon.w, 0);
+    }
+
+    #[test]
+    fn analysis_insights_show_good_and_bad_solo_lane_matchups_in_plain_language() {
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        platform::set_platform(Box::new(Headless(screen))).unwrap();
+        let w = DraftWindow::new().unwrap();
+        let dataset = draft::Dataset::parse(
+            br#"{"version":"16.1","championData":{
+            "1":{"id":"Shen","name":"Shen","statsByRole":{"0":{"games":10000,"wins":5000,
+                "matchup":{"0":{"2":{"games":2000,"wins":1200}}}}}},
+            "2":{"id":"Chogath","name":"Cho'Gath","statsByRole":{"0":{"games":10000,"wins":5000}}},
+            "3":{"id":"Annie","name":"Annie","statsByRole":{"2":{"games":10000,"wins":5000,
+                "matchup":{"2":{"4":{"games":2000,"wins":800}}}}}},
+            "4":{"id":"Syndra","name":"Syndra","statsByRole":{"2":{"games":10000,"wins":5000}}},
+            "5":{"id":"Kalista","name":"Kalista","statsByRole":{"3":{"games":152783,"wins":76391,
+                "synergy":{"4":{"6":{"games":2000,"wins":1200}}}}}},
+            "6":{"id":"Sona","name":"Sona","statsByRole":{"4":{"games":10000,"wins":5000}}}
+        }}"#,
+        )
+        .unwrap();
+        let history = draft::Dataset::parse(
+            br#"{"version":"16.1","championData":{
+            "1":{"id":"Shen","name":"Shen","statsByRole":{"0":{"games":10000,"wins":5000,
+                "matchup":{"0":{"2":{"games":2000,"wins":1200}}}}}},
+            "2":{"id":"Chogath","name":"Cho'Gath","statsByRole":{"0":{"games":10000,"wins":5000}}},
+            "3":{"id":"Annie","name":"Annie","statsByRole":{"2":{"games":10000,"wins":5000,
+                "matchup":{"2":{"4":{"games":2000,"wins":800}}}}}},
+            "4":{"id":"Syndra","name":"Syndra","statsByRole":{"2":{"games":10000,"wins":5000}}},
+            "5":{"id":"Kalista","name":"Kalista","statsByRole":{"3":{"games":152783,"wins":76391,
+                "synergy":{"4":{"6":{"games":2000,"wins":1200}}}}}},
+            "6":{"id":"Sona","name":"Sona","statsByRole":{"4":{"games":10000,"wins":5000}}}
+        }}"#,
+        )
+        .unwrap();
+        let mut board = Board::default();
+        board.data = Some(Data {
+            current: dataset,
+            history,
+            cached: false,
+        });
+        board.manual[0][0] = Some("1".into());
+        board.manual[1][0] = Some("2".into());
+        board.manual[0][2] = Some("3".into());
+        board.manual[1][2] = Some("4".into());
+        board.manual[0][3] = Some("5".into());
+        board.manual[0][4] = Some("6".into());
+        w.set_analysis(true);
+        w.set_category(-1);
+        board.render(&w);
+
+        let good: Vec<_> = w.get_insights_good().iter().collect();
+        let bad: Vec<_> = w.get_insights_bad().iter().collect();
+        let top = good.iter().find(|i| i.title == "Top matchup").unwrap();
+        assert!(top.has_pair);
+        assert_eq!(top.first.name, "Shen");
+        assert_eq!(top.second.name, "Cho'Gath");
+        assert_eq!(top.headline, "holds a 55.00% winrate against");
+        assert_eq!(top.direction, 1);
+
+        let bot = good.iter().find(|i| i.title == "Ally bot duo").unwrap();
+        assert!(!bot.has_pair);
+        assert_eq!(bot.message, "Ally bot lane has strong synergy (55.0%)");
+
+        let mid = bad.iter().find(|i| i.title == "Mid matchup").unwrap();
+        assert!(mid.has_pair);
+        assert_eq!(mid.first.name, "Annie");
+        assert_eq!(mid.second.name, "Syndra");
+        assert_eq!(mid.headline, "holds a 45.00% winrate against");
+        assert_eq!(mid.direction, -1);
     }
 
     #[test]
@@ -4720,7 +4834,6 @@ mod tests {
             ally_keys: Vec<String>,
             enemy_keys: Vec<String>,
             ally_summary: Vec<String>,
-            enemy_summary: Vec<String>,
             ally_contrib: Vec<(String, String)>,
             enemy_contrib: Vec<(String, String)>,
             matchups: Vec<(String, String, String, String)>,
@@ -4739,11 +4852,6 @@ mod tests {
             enemy_keys: w.get_enemies().iter().map(|p| p.key.to_string()).collect(),
             ally_summary: w
                 .get_ally_summary()
-                .iter()
-                .map(|m| m.rate.to_string())
-                .collect(),
-            enemy_summary: w
-                .get_enemy_summary()
                 .iter()
                 .map(|m| m.rate.to_string())
                 .collect(),
@@ -4807,7 +4915,6 @@ mod tests {
         assert_eq!(ahri_from_ally.ally_rate, "51.17");
         assert_eq!(ahri_from_ally.enemy_rate, "48.83");
         assert_eq!(ahri_from_ally.ally_summary[3], "51.17%");
-        assert_eq!(ahri_from_ally.enemy_summary[3], "48.83%");
         {
             let mut b = board.borrow_mut();
             w.set_opponent(true);
@@ -4862,7 +4969,6 @@ mod tests {
         assert_eq!(canonical.ally_rate, "45.89");
         assert_eq!(canonical.enemy_rate, "54.11");
         assert_eq!(canonical.ally_summary[3], "45.89%");
-        assert_eq!(canonical.enemy_summary[3], "54.11%");
         assert_eq!(canonical.ally_contrib[0].0, "86");
         assert_eq!(canonical.enemy_contrib[0].0, "122");
         assert_eq!(canonical.matchups[0].0, "86");
@@ -4876,7 +4982,6 @@ mod tests {
             [1, 2, 3, 0]
         );
         assert_eq!(w.get_ally_duo_footer().rate, canonical.ally_summary[2]);
-        assert_eq!(w.get_enemy_duo_footer().rate, canonical.enemy_summary[2]);
         assert_eq!(w.get_ally_champ_footer().rate, canonical.ally_summary[0]);
         assert_eq!(w.get_ally_contrib_footer().duo, canonical.ally_summary[2]);
         let top = w
@@ -4888,7 +4993,7 @@ mod tests {
             (top.first.key.as_str(), top.second.key.as_str()),
             ("86", "122")
         );
-        assert_eq!(top.headline, "47.35% (-2.65 pp)");
+        assert_eq!(top.headline, "holds a 47.35% winrate against");
         assert!(!canonical
             .bad
             .iter()
@@ -4919,10 +5024,6 @@ mod tests {
                 .dispatch_event(platform::WindowEvent::KeyReleased { text });
         };
         let click = |x, y| click_at(&w, &screen, x, y);
-        click(615., 484.);
-        assert!(w.get_overview_help());
-        press(platform::Key::Return);
-        assert!(!w.get_overview_help());
         click(751., 484.);
         assert!(w.get_expanded_insights());
         press(platform::Key::Return);
@@ -5144,13 +5245,6 @@ mod tests {
                 .map(|m| m.rate.to_string())
                 .collect::<Vec<_>>(),
             canonical.ally_summary
-        );
-        assert_eq!(
-            w.get_enemy_summary()
-                .iter()
-                .map(|m| m.rate.to_string())
-                .collect::<Vec<_>>(),
-            canonical.enemy_summary
         );
         assert_eq!(w.get_dodge_state(), canonical.dodge_state);
         assert_eq!(
@@ -5380,7 +5474,6 @@ mod tests {
         board.render(&w);
         assert_eq!(w.get_dodge_title(), "No estimate yet");
         assert!(w.get_ally_summary().iter().all(|m| !m.available));
-        assert!(w.get_enemy_summary().iter().all(|m| !m.available));
         assert_eq!(w.get_matchups().row_count(), 0);
         capture("analysis-empty");
         w.set_analysis(false);
@@ -5483,7 +5576,6 @@ mod tests {
         w.set_category(-1);
         board.render(&w);
         assert_eq!(w.get_ally_summary().row_count(), 4);
-        assert_eq!(w.get_enemy_summary().row_count(), 4);
         assert_eq!(w.get_ally_contributions().row_count(), 5);
         assert_eq!(w.get_enemy_contributions().row_count(), 5);
         assert_eq!(w.get_ally_champions().row_count(), 5);
@@ -5492,9 +5584,6 @@ mod tests {
         assert_eq!(w.get_ally_duos().row_count(), 10);
         assert_eq!(w.get_enemy_duos().row_count(), 10);
         capture("analysis-overview-full");
-        w.set_overview_help(true);
-        capture("analysis-help");
-        w.set_overview_help(false);
         let icons = std::mem::take(&mut board.icons);
         let art = std::mem::take(&mut board.art);
         board.render(&w);
@@ -5511,11 +5600,9 @@ mod tests {
         w.set_ignore_winrates(true);
         board.prefs.scoring.ignore_champion_winrates = true;
         board.render(&w);
-        for summary in [w.get_ally_summary(), w.get_enemy_summary()] {
-            let base = summary.row_data(0).unwrap();
-            assert_eq!(base.rate, "Off");
-            assert!(!base.available && base.jump_target == -1);
-        }
+        let base = w.get_ally_summary().row_data(0).unwrap();
+        assert_eq!(base.rate, "Off");
+        assert!(!base.available && base.jump_target == -1);
         assert_eq!(w.get_ally_champions().row_count(), 0);
         assert_eq!(w.get_enemy_champions().row_count(), 0);
         capture("analysis-overview-base-off");

@@ -646,13 +646,26 @@ pub fn pair_direction(rate: f64, side: i32) -> Option<i32> {
     }
 }
 
-fn pair_insight(title: String, label: &str, rate: f64, side: i32) -> Option<Insight> {
+fn bot_synergy_insight(label: &str, rate: f64, side: i32) -> Option<Insight> {
     let direction = pair_direction(rate, side)?;
+    let strength = if rate >= 0.51 { "strong" } else { "weak" };
     Some(Insight {
-        title,
+        title: format!("{label} bot duo"),
         message: format!(
-            "{label}: adjusted effect {:+.2} pp vs neutral",
-            rate * 100.0 - 50.0
+            "{label} bot lane has {strength} synergy ({:.1}%)",
+            rate * 100.0
+        ),
+        direction,
+    })
+}
+
+fn solo_matchup_insight(lane: &str, ally: &str, opponent: &str, rate: f64) -> Option<Insight> {
+    let direction = pair_direction(rate, 1)?;
+    Some(Insight {
+        title: format!("{lane} matchup"),
+        message: format!(
+            "{ally} holds a {:.2}% winrate against {opponent}",
+            rate * 100.0
         ),
         direction,
     })
@@ -677,7 +690,10 @@ impl Scoring {
                     if share >= 0.60 {
                         result.push(Insight {
                             title: format!("{label} damage skew"),
-                            message: format!("{:.0}% {kind} damage", share * 100.0),
+                            message: format!(
+                                "{label} team deals mostly {kind} damage ({:.0}%)",
+                                share * 100.0
+                            ),
                             direction: -side,
                         });
                     }
@@ -687,13 +703,13 @@ impl Scoring {
                 scaling_change(history, picks, self.prior_games()).filter(|d| d.abs() >= 8.0)
             {
                 let trend = if change > 0.0 {
-                    "Scales well"
+                    "scales well"
                 } else {
-                    "Falls off"
+                    "falls off"
                 };
                 result.push(Insight {
                     title: format!("{label} scaling"),
-                    message: format!("{trend} late ({change:+.1} pp adjusted vs early)"),
+                    message: format!("{label} team {trend} late game"),
                     direction: 0,
                 });
             }
@@ -717,7 +733,7 @@ impl Scoring {
             }
             match row.factor {
                 Factor::Duo(3, 4) => {
-                    result.extend(pair_insight("Ally bot duo".into(), "Synergy", row.rate, 1));
+                    result.extend(bot_synergy_insight("Ally", row.rate, 1));
                 }
                 Factor::Matchup(role, other) if role == other && matches!(role, 0 | 2) => {
                     let lane = if role == 0 { "Top" } else { "Mid" };
@@ -729,12 +745,7 @@ impl Scoring {
                         Some(current.champions.get(key)?.name.as_str())
                     };
                     if let (Some(ally), Some(opponent)) = (name(team), name(enemy)) {
-                        result.extend(pair_insight(
-                            format!("{lane} matchup"),
-                            &format!("{ally} vs {opponent}"),
-                            row.rate,
-                            1,
-                        ));
+                        result.extend(solo_matchup_insight(lane, ally, opponent, row.rate));
                     }
                 }
                 _ => {}
@@ -746,12 +757,7 @@ impl Scoring {
             let bot = &opponents[opponents.len() - 2..];
             let (rating, games) = Pair::Duo.evaluate(&bot[0], &bot[1], self.prior_games());
             if games > 0.0 {
-                result.extend(pair_insight(
-                    "Enemy bot duo".into(),
-                    "Synergy",
-                    probability(rating),
-                    -1,
-                ));
+                result.extend(bot_synergy_insight("Enemy", probability(rating), -1));
             }
         }
 
@@ -1152,18 +1158,25 @@ mod tests {
         let rows = insights(&current, &history, &team, &empty);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].direction, 0);
-        assert!(rows[0].message.contains("+20.0 pp"));
+        assert_eq!(rows[0].message, "Ally team scales well late game");
         let cautious = Scoring {
             risk: 0,
             ..Scoring::default()
         };
         let adjusted = cautious.insights(&current, &history, &team, &empty);
-        assert!(adjusted[0].message.contains("+10.0 pp"));
+        assert_eq!(adjusted[0].message, "Ally team scales well late game");
         assert_eq!(rows[1].direction, -1);
-        assert_eq!(rows[1].message, "60% magic damage");
+        assert_eq!(
+            rows[1].message,
+            "Ally team deals mostly magic damage (60%)"
+        );
         let reversed = insights(&current, &current, &empty, &team);
         assert_eq!(reversed.len(), 1);
         assert_eq!(reversed[0].direction, 1);
+        assert_eq!(
+            reversed[0].message,
+            "Enemy team deals mostly magic damage (60%)"
+        );
     }
 
     #[test]
@@ -1184,7 +1197,7 @@ mod tests {
         team[0] = Some("1".into());
         enemy[0] = Some("2".into());
         let rows = insights(&data, &data, &team, &enemy);
-        assert!(rows[0].message.contains("A vs B: adjusted effect -3.33 pp"));
+        assert_eq!(rows[0].message, "A holds a 46.67% winrate against B");
         assert!(rows[1].message.contains("Top"));
         team[2] = Some("3".into());
         enemy[2] = Some("4".into());
@@ -1195,6 +1208,7 @@ mod tests {
         let reversed = insights(&data, &data, &enemy, &team);
         assert_eq!(reversed.len(), 2);
         assert!(reversed.iter().all(|row| row.direction == 1));
+        assert_eq!(reversed[0].message, "B holds a 53.33% winrate against A");
     }
 
     #[test]
@@ -1213,17 +1227,23 @@ mod tests {
         team[4] = Some("2".into());
         let ally = insights(&data, &data, &team, &empty);
         assert_eq!(ally[0].direction, 1);
-        assert!(ally[0].message.contains("+10.00 pp"));
+        assert_eq!(ally[0].message, "Ally bot lane has strong synergy (60.0%)");
         let enemy = insights(&data, &data, &empty, &team);
         assert_eq!(enemy[0].direction, -1);
-        assert_eq!(enemy[0].message, ally[0].message);
+        assert_eq!(
+            enemy[0].message,
+            "Enemy bot lane has strong synergy (60.0%)"
+        );
         assert!(enemy[1].message.contains("Critical: 40.00%"));
         let scoring = Scoring {
             risk: 3,
             ..Scoring::default()
         };
         let enemy = scoring.insights(&data, &data, &empty, &team);
-        assert!(enemy[0].message.contains("+15.00 pp"));
+        assert_eq!(
+            enemy[0].message,
+            "Enemy bot lane has strong synergy (65.0%)"
+        );
         assert!(enemy[1].message.contains("Critical: 35.00%"));
     }
 

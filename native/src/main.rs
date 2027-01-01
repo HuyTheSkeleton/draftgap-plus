@@ -1105,7 +1105,7 @@ impl Board {
                 2,
                 "Critical draft",
                 format!(
-                    "Estimated ally winrate {} is at or below 42%",
+                    "Estimated ally winrate {}",
                     percent(overall)
                 ),
             )
@@ -1113,14 +1113,14 @@ impl Board {
             (
                 2,
                 "Critical draft",
-                "Top and mid are both below 47% adjusted".into(),
+                "Top and mid are both below 47%".into(),
             )
         } else if let Some(lane) = losing.first() {
             (
                 1,
                 "Solo lane risk",
                 format!(
-                    "{lane} below 47% adjusted · Ally estimate {}",
+                    "{lane} below 47%· Ally estimate {}",
                     percent(overall)
                 ),
             )

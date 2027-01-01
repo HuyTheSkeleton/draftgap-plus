@@ -302,9 +302,12 @@ slint::slint! {
         in property <Insight> item;
         callback inspect(bool, Pick);
         height: 64px;
-        card := Rectangle { height: parent.height - 6px; y: 0px; background: Theme.background; border-radius: 5px;
+        card := Rectangle {
+            height: parent.height - 6px; y: 0px;
+            background: Theme.primary; border-radius: 6px; clip: true;
+            border-width: 1px; border-color: Theme.border.with-alpha(0.5);
             property <color> tint: item.direction > 0 ? Theme.gain : item.direction < 0 ? Theme.loss : Theme.muted;
-            Rectangle { x: 0px; width: 4px; border-radius: 2px; background: card.tint; }
+            Rectangle { x: 0px; width: 3px; background: card.tint; }
             if !item.has-pair : VerticalLayout { padding-left: 16px; padding-right: 12px; alignment: center;
                 Label {
                     text: (item.message != "" ? item.message : item.title).to-uppercase();

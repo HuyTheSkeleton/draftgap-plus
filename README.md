@@ -1,93 +1,108 @@
+<div align="center">
+
+<img src="native/assets/icons/32x32.png" alt="OxideDraft icon" width="32" height="32">
+
 # OxideDraft
 
-![OxideDraft icon](native/assets/icons/32x32.png)
+**A native Rust rewrite of [DraftGap](https://github.com/vigovlugt/draftgap) (by Vigo Vlugt) for League of Legends.**
 
-OxideDraft helps you choose a champion in League of Legends. As picks and bans come in, see who fits your team and who counters the enemy lineup.
+Built with Rust and Slint for Windows — live champion recommendations, draft analysis, and read-only League client sync without browser-engine overhead.
 
-Based on the original [DraftGap](https://github.com/vigovlugt/draftgap) by Vigo Vlugt (MIT License).<br>
-OxideDraft is an independent open-source fork, not affiliated with the original developers.
+[![Release](https://img.shields.io/github/v/release/HuyTheSkeleton/oxidedraft)](https://github.com/HuyTheSkeleton/oxidedraft/releases/latest)
+[![Windows CI](https://github.com/HuyTheSkeleton/oxidedraft/actions/workflows/native-check.yml/badge.svg)](https://github.com/HuyTheSkeleton/oxidedraft/actions/workflows/native-check.yml)
+[![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6)](https://github.com/HuyTheSkeleton/oxidedraft/releases/latest)
+[![Stack](https://img.shields.io/badge/built%20with-Rust%20%2B%20Slint-dea584)](native/Cargo.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+[Download (Windows MSI)](https://github.com/HuyTheSkeleton/oxidedraft/releases/latest) · [Report an Issue](https://github.com/HuyTheSkeleton/oxidedraft/issues) · [Original DraftGap](https://github.com/vigovlugt/draftgap)
+
+</div>
+
+---
+
+OxideDraft is an independent open-source fork of [DraftGap](https://github.com/vigovlugt/draftgap) by **Vigo Vlugt** ([MIT License](LICENSE)), rewritten as a standalone native Windows app in **Rust** and **Slint**. Not affiliated with the original developers.
 
 ## Features
 
-- **Dynamic Smart Tiers** — Rankings change with each lobby and pick. Look for the rare S+ badge on standout picks.
-- **Winrate Delta** — A green `+` or red `-` shows how much a pick could raise or lower your team’s estimated win chance.
-- **Hover Insights** — Hover over a champion to see matchups and synergies with the champions already picked.
-- **Draft Analysis** — Compare team matchups, strong duos, scaling, and each team’s mix of physical, magic, and true damage.
-- **Live League Client Sync** — OxideDraft reads your lobby, picks, and bans. It never controls the client or locks in a pick for you.
-- **Favorites and builds** — Save your favorite champions and open builds in one click. You can also use the Windows tray icon and turn on auto-minimize for games.
+- **Smart Tiers & Winrate Delta** — Live lobby rankings (`S+` standout picks) with estimated team win-chance impact (`+` / `-`).
+- **Hover Insights** — Instant matchup and synergy breakdowns for any hovered champion.
+- **Draft Analysis** — Team matchups, duos, scaling curves, and physical/magic/true damage split.
+- **Read-Only League Sync** — Tracks lobbies, picks, and bans automatically without controlling the client.
+- **Favorites, Builds & Tray** — Star champions, open builds in one click, and auto-minimize to the Windows tray in game.
 
-## Fast & Lightweight
+## Installation & Updates
 
-In our test, the new Windows app used **about 1/17 as much RAM at idle** (42.23 MB vs. 736.46 MB), opened faster (39 ms vs. 49 ms), and made champion search feel instant.
+1. Download the **Windows 64-bit MSI** from [GitHub Releases](https://github.com/HuyTheSkeleton/oxidedraft/releases/latest) (the only official release channel).
+2. Run the MSI as your Windows user and launch **OxideDraft** from Start.
+3. Updates are signed and verified before install. Use the **⋯** menu to check for updates anytime.
+
+> **Read-only & local:** League integration connects only to your local client and never sends picks, bans, or client actions. No credentials, summoner names, or draft data are sent externally.
+
+## Performance
+
+Rewriting the app from Tauri/WebView to native **Rust + Slint** reduced idle memory by **~17×** (**42.23 MB** vs. **736.46 MB**), improved warm startup (**39 ms** vs. **49 ms**), and made search refreshes sub-millisecond (**88.8 µs** average).
 
 <details>
-<summary>Full benchmark details</summary>
+<summary>Full benchmark details (1.0.0-dev.1 vs. Tauri v4.6.0)</summary>
 
-Windows preview `1.0.0-dev.1` vs. the older `v4.6.0` app.
+**Hardware:** 12th Gen Intel(R) Core(TM) i5-12450H · 15.7 GiB RAM · Windows 11 Home Single Language 10.0.26300
 
-**CPU:** 12th Gen Intel(R) Core(TM) i5-12450H | **RAM:** 15.7 GiB | **OS:** Microsoft Windows 11 Home Single Language 10.0.26300
-
-| Metric                                 | Tauri v4.6.0 | Slint native |
-| :------------------------------------- | -----------: | -----------: |
-| **Idle private bytes (MB)**            |   **736.46** |    **42.23** |
-| Idle working set (MB)                  |       977.75 |        64.54 |
-| Warm start (ms)                        |           49 |           39 |
-| MSI (MB)                               |         3.86 |         9.02 |
-| Installed folder / binary payload (MB) |         8.52 |        26.45 |
-| 120 search model refreshes             |          N/A |    10.6595ms |
-| Average per refresh                    |          N/A |     88.829µs |
-
+| Metric                                 | Tauri v4.6.0 | Slint native (Rust) |
+| :------------------------------------- | -----------: | ------------------: |
+| **Idle private bytes (MB)**            |   **736.46** |           **42.23** |
+| Idle working set (MB)                  |       977.75 |               64.54 |
+| Warm start (ms)                        |           49 |                  39 |
+| MSI (MB)                               |         3.86 |                9.02 |
+| Installed folder / binary payload (MB) |         8.52 |               26.45 |
+| 120 search model refreshes             |          N/A |          10.6595 ms |
+| Average per refresh                    |          N/A |           88.829 µs |
 
 </details>
 
-## Download & Upgrading
-
-[**Download OxideDraft for Windows (64-bit MSI)**](https://github.com/HuyTheSkeleton/oxidedraft/releases/latest)
-
-Run the MSI as your Windows user. Launch **OxideDraft** from Start. To check for updates, use the three-dot menu.
+## Keyboard Shortcuts
 
 <details>
-<summary>Keyboard shortcuts</summary>
+<summary>View all shortcuts (or press F1 in app)</summary>
 
-- `Ctrl+,` / `F10` — Settings / options menu
-- `Ctrl+F` / `Ctrl+K` — Search champions
-- `Ctrl+1–5` / `Ctrl+0` — Top through Support / All roles
-- `←` `→` or `H` `L` — Switch ally / opponent outside search
-- `↑` `↓` or `K` `J` — Highlight a recommendation
-- `Enter` — Highlight first, then pick or preview live
-- `Ctrl+Enter` — Preview (or right-click a row)
-- `B` / `F` on a card — Build / champion report
-- `R` / `Delete` / `Backspace` — Remove hovered manual pick
-- `Ctrl+D` — Toggle highlighted favorite
-- `Ctrl+Shift+R` — Reset manual draft
-- `F1` — Keyboard shortcuts panel
-- `Esc` — Clear search or go back
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+F` / `Ctrl+K` | Search champions |
+| `Ctrl+1`–`5` / `Ctrl+0` | Top through Support / All roles |
+| `←` `→` or `H` `L` | Switch ally / opponent outside search |
+| `↑` `↓` or `K` `J` | Highlight a recommendation |
+| `Enter` | Highlight first, then pick or preview live |
+| `Ctrl+Enter` | Preview (or right-click a row) |
+| `B` / `F` | Build / champion report on a hovered card |
+| `R` / `Delete` / `Backspace` | Remove hovered manual pick |
+| `Ctrl+D` | Toggle highlighted favorite |
+| `Ctrl+Shift+R` | Reset manual draft |
+| `Ctrl+,` / `F10` | Settings / options menu |
+| `F1` | Keyboard shortcuts panel |
+| `Esc` | Clear search or go back |
 
 </details>
 
-## Links & Credits
-
-- [Original DraftGap](https://github.com/vigovlugt/draftgap) by Vigo Vlugt ([MIT License](LICENSE))
-- [LeagueOfItems](https://leagueofitems.com)
-- [Report an Issue](https://github.com/HuyTheSkeleton/oxidedraft/issues)
+## Building from Source
 
 <details>
-<summary>For Developers</summary>
+<summary>Repository layout and build instructions (Windows 10/11)</summary>
 
-On Windows 10/11, follow [the Rust setup instructions](native/README.md#run-from-the-repository-root), then build from the repository root:
+Follow [the Rust setup instructions](native/README.md#run-from-the-repository-root), then build from the repository root:
 
 ```powershell
 cargo build --manifest-path native/Cargo.toml --locked --release
 ```
 
-- `native/` — New Windows app, assets, and tests.
-- `packages/core/` — Shared TypeScript models and scoring logic.
-- `apps/dataset/` — Tools that generate champion statistics.
+| Path | Description |
+| :--- | :--- |
+| `native/` | Standalone Rust/Slint Windows app, assets, tests, and MSI packaging |
+| `packages/core/` | Shared TypeScript models and scoring logic |
+| `apps/dataset/` | Tools that generate champion statistics |
 
 </details>
 
 <details>
-<summary>Changelog</summary>
+<summary>Legacy Changelog (v4.x)</summary>
 
 These releases cover the older app, not the new Windows version.
 
@@ -106,10 +121,8 @@ These releases cover the older app, not the new Windows version.
   - added a keyboard-first training loop: `Enter` continues the round from search, `Tab` cycles ranked insight rows, and the active insight stays visible
   - fixed no focus effect on hover in post-training mode
   - stopping training now clears both ally and opponent teams so returning to normal draft mode starts on a clean board
-
 - **v4.1.1** – 2026-04-19
   - training feedback now pauses on the picked champion, shows ranked best options after the pick, keeps the feedback toast visible until the next round
-
 - **v4.0.1** – 2026-03-31
   - added a full draft training mode workflow integrated into Settings (lane selection, pick order, start/stop)
   - training now auto-generates realistic drafts with one open player slot and role-appropriate champion pools
@@ -119,6 +132,11 @@ These releases cover the older app, not the new Windows version.
 
 </details>
 
-## Riot Games Legal Disclaimer
+## Credits & License
 
-_OxideDraft isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing League of Legends. League of Legends and Riot Games are trademarks or registered trademarks of Riot Games, Inc. League of Legends © Riot Games, Inc._
+- [Original DraftGap](https://github.com/vigovlugt/draftgap) by **Vigo Vlugt** ([MIT License](LICENSE))
+- Licensed under the [MIT License](LICENSE)
+
+---
+
+<sub>*OxideDraft isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing League of Legends. League of Legends and Riot Games are trademarks or registered trademarks of Riot Games, Inc. League of Legends © Riot Games, Inc.*</sub>
